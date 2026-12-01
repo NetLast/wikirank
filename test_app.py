@@ -611,6 +611,311 @@ class TestMinBytesConfigurable:
         assert admin.post("/api/distribute/cb1", json={}).status_code == 400            # 2000 < 5000
 
 
+class TestExcludedArticles:
+    """Позначка «не зараховується»: оцінки ігноруються в підсумках, але не видаляються."""
+
+    def _setup(self, admin):
+        c = make_contest(admin)
+        admin.post("/api/score", json={"contest": c["id"], "participant": "Учасник1",
+                                       "article": "Стаття А", "value": 4})
+        return c
+
+    def test_exclude_requires_reason(self, admin):
+        c = self._setup(admin)
+        r = admin.post("/api/exclude", json={"contest": c["id"], "participant": "Учасник1",
+                                             "article": "Стаття А", "excluded": True, "reason": "  "})
+        assert r.status_code == 400
+
+    def test_excluded_scores_not_counted_but_kept(self, admin):
+        c = self._setup(admin)
+        admin.post("/api/exclude", json={"contest": c["id"], "participant": "Учасник1",
+                                         "article": "Стаття А", "excluded": True,
+                                         "reason": "Переклад без доповнення"})
+        with wr.app.app_context():
+            a = wr.get_assess(c["id"])["Учасник1"]["Стаття А"]
+            assert a["excluded"]["reason"] == "Переклад без доповнення"
+            assert a["scores"] == {}                       # не враховується
+            assert list(a["raw_scores"].values()) == [4]   # але збережено
+            q, n = wr.article_quality(wr.get_assess(c["id"])["Учасник1"])
+            assert n == 0
+
+    def test_undo_restores_scores(self, admin):
+        c = self._setup(admin)
+        base = {"contest": c["id"], "participant": "Учасник1", "article": "Стаття А"}
+        admin.post("/api/exclude", json={**base, "excluded": True, "reason": "x"})
+        admin.post("/api/exclude", json={**base, "excluded": False})
+        with wr.app.app_context():
+            a = wr.get_assess(c["id"])["Учасник1"]["Стаття А"]
+            assert a["excluded"] is None and list(a["scores"].values()) == [4]
+
+    def test_jury_without_access_forbidden(self, admin):
+        c = self._setup(admin)
+        make_jury(admin)
+        login_as(admin, "jury1", "jurypass")
+        r = admin.post("/api/exclude", json={"contest": c["id"], "participant": "Учасник1",
+                                             "article": "Стаття А", "excluded": True, "reason": "x"})
+        assert r.status_code == 403
+
+
+class TestScoresExport:
+    def test_all_scores_csv(self, admin):
+        c = make_contest(admin)
+        make_jury(admin)
+        add_jury_to_contest(admin, c, "jury1")
+        admin.post("/api/score", json={"contest": c["id"], "participant": "Учасник1",
+                                       "article": "Стаття А", "value": 4})
+        admin.post("/api/review", json={"contest": c["id"], "participant": "Учасник2",
+                                        "article": "Стаття Б", "reviewed": True})
+        admin.post("/api/exclude", json={"contest": c["id"], "participant": "Учасник1",
+                                         "article": "Стаття А", "excluded": True, "reason": "Переклад"})
+        r = admin.get(f"/export/{c['id']}/scores.csv")
+        assert r.status_code == 200
+        text = r.data.decode("utf-8-sig")
+        lines = text.strip().splitlines()
+        assert len(lines) == 3                       # заголовок + 2 рядки
+        assert "Стаття А" in text and "Переклад" in text and ",4.0," in text
+        assert "Стаття Б" in text                    # перевірена без оцінки теж є
+
+    def test_scores_csv_admin_only(self, admin):
+        c = make_contest(admin)
+        make_jury(admin)
+        add_jury_to_contest(admin, c, "jury1")
+        login_as(admin, "jury1", "jurypass")
+        assert admin.get(f"/export/{c['id']}/scores.csv").status_code in (302, 401, 403)
+
+
+class TestXlsxExport:
+    """Кнопка «Таблиця (XLSX)»: вкладки, правила «зараховано», формули, топи й рейтинги."""
+
+    HOST = "uk.wikivoyage.org"
+
+    def _setup(self, admin, **extra):
+        c = make_contest(admin)
+        make_jury(admin)
+        make_jury(admin, "jury2", "jurypass2", "Журі Два")
+        data = {
+            "id": c["id"], "name": c["name"], "template": c["template"],
+            "projects": "https://uk.wikivoyage.org/wiki/Головна_сторінка",
+            "participants": "Учасник1\nУчасник2\nUserThree", "formula": c["formula"],
+            "start": c["start"], "end": c["end"], "jury": ["jury1", "jury2"],
+            "min_created": "3500", "nom_param": "номінація",
+            "nominations": "кримськотатарська спадщина\nСтріткод"}
+        data.update(extra)
+        admin.post("/admin/contest/save", data=data)
+        it = lambda title, b, created=True, noms=None: {"title": title, "bytes": b, "created": created,
+                                                       **({"noms": noms} if noms else {})}
+        admin.post(f"/api/results/{c['id']}", json={
+            "Учасник1": {"bytes": 60000, "edits": 5, "articles": 5, "perProject": {self.HOST: {"list": [
+                it("Стаття А", 20000), it("Стаття Б", 10000, noms=["кримськотатарська спадщина"]),
+                it("Мала", 100), it("Нуль", 8000, False), it("Невичитана", 5000, False)]}}},
+            "Учасник2": {"bytes": 30000, "edits": 1, "articles": 1, "perProject": {self.HOST: {"list": [
+                it("Стаття В", 30000)]}}},
+            "UserThree": {"bytes": 12000, "edits": 1, "articles": 1, "perProject": {self.HOST: {"list": [
+                it("Стаття Г", 12000), it("Стріт (Київ)", 9000, noms=["Стріткод"])]}}}})
+        def score(login, pw, part, art, val):
+            login_as(admin, login, pw)
+            admin.post("/api/score", json={"contest": c["id"], "participant": part, "article": art, "value": val})
+        score("jury1", "jurypass", "Учасник1", "Стаття А", 5)
+        score("jury1", "jurypass", "Учасник1", "Стаття Б", 4)
+        score("jury1", "jurypass", "Учасник1", "Нуль", 0)
+        score("jury1", "jurypass", "Учасник2", "Стаття В", 3)
+        score("jury1", "jurypass", "UserThree", "Стаття Г", 3)
+        score("jury2", "jurypass2", "UserThree", "Стаття Г", 4)
+        score("jury2", "jurypass2", "UserThree", "Стріт (Київ)", 2)
+        login_as(admin, "admin", "admin")
+        admin.post("/api/exclude", json={"contest": c["id"], "participant": "Учасник2",
+                                         "article": "Стаття В", "excluded": True, "reason": "Переклад"})
+        admin.post("/api/comment", json={"contest": c["id"], "participant": "Учасник1",
+                                         "article": "Стаття А", "text": "Гарно!"})
+        return c
+
+    def _book(self, admin, c, formulas=True):
+        openpyxl = pytest.importorskip("openpyxl")
+        pytest.importorskip("xlsxwriter")
+        r = admin.get(f"/export/{c['id']}/results.xlsx")
+        assert r.status_code == 200
+        assert r.mimetype == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        import io
+        return openpyxl.load_workbook(io.BytesIO(r.data), data_only=not formulas)
+
+    def test_sheets_and_headers(self, admin):
+        c = self._setup(admin)
+        wb = self._book(admin, c)
+        assert wb.sheetnames == ["Усі статті", "Загальна категорія", "Топ 10 створених", "Топ 10 поліпшених",
+                                 "Кримськотатарська спадщина", "Стріткод", "Найбільший внесок", "Кількість статей"]
+        ws = wb["Усі статті"]
+        assert [x.value for x in ws[1]][:7] == ["Стаття", "Учасник", "Тип", "Додано байтів", "Оцінка журі",
+                                                 "Конкурсні бали", "Зараховано"]
+        assert ws.freeze_panes == "A2"
+
+    def test_counted_rules_and_reasons(self, admin):
+        c = self._setup(admin)
+        ws = self._book(admin, c)["Усі статті"]
+        rows = {r[0].value: r for r in ws.iter_rows(min_row=2)}
+        assert len(rows) == 8
+        g = lambda t: rows[t][6].value
+        reason = lambda t: rows[t][10].value
+        assert g("Стаття А") == "Так" and g("Стаття Б") == "Так" and g("Стаття Г") == "Так"
+        assert g("Мала") == "Ні" and reason("Мала") == "Менше 3500 байтів"   # нова стаття менша за поріг
+        assert g("Нуль") == "Ні" and reason("Нуль") == "Нульова оцінка"
+        assert g("Невичитана") == "Ні" and reason("Невичитана") == "Не оцінено"
+        assert g("Стаття В") == "Ні" and reason("Стаття В") == "Переклад"    # причина з позначки адміна
+        assert rows["Стаття В"][4].value == 3                                # оцінки лишаються видимими
+        assert rows["Стаття Г"][4].value == 3.5 and rows["Стаття Г"][8].value == "Журі Два: 4.0; Журі Один: 3.0"   # члени журі за алфавітом
+        assert rows["Стаття А"][9].value.endswith("Гарно!")
+        assert rows["Стаття А"][2].value == "створено" and rows["Нуль"][2].value == "доповнено"
+
+    def test_points_formula_and_cached_values(self, admin):
+        c = self._setup(admin)
+        ws = self._book(admin, c)["Усі статті"]
+        row = next(r for r in ws.iter_rows(min_row=2) if r[0].value == "Стаття А")
+        assert row[5].value == f'=IF(G{row[0].row}="Так",D{row[0].row}*E{row[0].row}/10000,0)'
+        wv = self._book(admin, c, formulas=False)["Усі статті"]
+        rowv = next(r for r in wv.iter_rows(min_row=2) if r[0].value == "Стаття А")
+        assert rowv[5].value == 10   # 20000 * 5 / 10000
+        # незараховані статті мають 0 балів
+        assert next(r for r in wv.iter_rows(min_row=2) if r[0].value == "Стаття В")[5].value == 0
+
+    def test_counted_first_and_conditional_format(self, admin):
+        c = self._setup(admin)
+        ws = self._book(admin, c)["Усі статті"]
+        flags = [r[6].value for r in ws.iter_rows(min_row=2)]
+        assert flags == sorted(flags, key=lambda x: x != "Так")       # спочатку зараховані
+        cf = [x for rng in ws.conditional_formatting for x in rng.rules]
+        assert cf and cf[0].formula == ['$G2="Ні"']
+
+    def test_nomination_sheets_and_general(self, admin):
+        c = self._setup(admin)
+        wb = self._book(admin, c)
+        titles = lambda n: [r[0].value for r in wb[n].iter_rows(min_row=2)]
+        assert titles("Кримськотатарська спадщина") == ["Стаття Б"]
+        assert titles("Стріткод") == ["Стріт (Київ)"]
+        gen = titles("Загальна категорія")
+        assert "Стаття Б" not in gen and "Стріт (Київ)" not in gen and "Стаття А" in gen
+        row = next(r for r in wb["Усі статті"].iter_rows(min_row=2) if r[0].value == "Стаття Б")
+        assert row[7].value == "Кримськотатарська спадщина" and row[12].value == "номінація = Кримськотатарська спадщина"
+        # у нових аркушах бали й «Зараховано» посилаються на «Усі статті»
+        f = wb["Кримськотатарська спадщина"]["F2"].value
+        assert f.startswith("='Усі статті'!F") and wb["Кримськотатарська спадщина"]["G2"].value.startswith("='Усі статті'!G")
+
+    def test_top10_blocks_use_general_only_and_unique_participants(self, admin):
+        c = self._setup(admin)
+        ws = self._book(admin, c, formulas=False)["Топ 10 створених"]
+        first = [ws.cell(r, 1).value for r in range(2, 12) if ws.cell(r, 1).value]
+        assert first == ["Стаття А", "Стаття Г"]          # без спецномінацій і без незарахованих
+        assert ws["A14"].value.startswith("Рейтинг унікальних учасників")
+        uniq = [ws.cell(r, 1).value for r in range(16, 26) if ws.cell(r, 1).value]
+        assert uniq == ["Стаття А", "Стаття Г"]
+        exp = self._book(admin, c, formulas=False)["Топ 10 поліпшених"]
+        assert [exp.cell(r, 1).value for r in range(2, 12) if exp.cell(r, 1).value] == []   # «Нуль» не зараховано
+
+    def test_rankings_sorted_with_live_formulas(self, admin):
+        c = self._setup(admin)
+        wb = self._book(admin, c)
+        ws = wb["Найбільший внесок"]
+        assert [x.value for x in ws[1]] == ["Місце", "Учасник", "Зараховано створених", "Зараховано поліпшених",
+                                              "Усього зараховано", "Конкурсні бали"]
+        assert ws["C2"].value.startswith("=COUNTIFS('Усі статті'!$B$2:$B$9,B2,'Усі статті'!$C$2:$C$9,\"створено\"")
+        assert ws["F2"].value == "=SUMIF('Усі статті'!$B$2:$B$9,B2,'Усі статті'!$F$2:$F$9)"
+        v = self._book(admin, c, formulas=False)
+        by_pts = [(r[1].value, r[5].value) for r in v["Найбільший внесок"].iter_rows(min_row=2)]
+        assert by_pts == [("Учасник1", 14), ("UserThree", 6), ("Учасник2", 0)]   # 10+4; 4.2+1.8; виключену не рахуємо
+        cnt = [(r[1].value, r[4].value) for r in v["Кількість статей"].iter_rows(min_row=2)]
+        assert cnt == [("UserThree", 2), ("Учасник1", 2), ("Учасник2", 0)]   # однакова кількість: за алфавітом
+
+    def test_divisor_setting_saved_and_used(self, admin):
+        c = self._setup(admin, pts_div="5000")
+        assert next(x for x in wr_get_contests() if x["id"] == c["id"])["pts_div"] == 5000
+        v = self._book(admin, c, formulas=False)["Усі статті"]
+        assert next(r for r in v.iter_rows(min_row=2) if r[0].value == "Стаття А")[5].value == 20
+        f = self._book(admin, c)["Усі статті"]["F2"].value
+        assert f.endswith("/5000,0)")
+        c2 = self._setup(admin, pts_div="0")                      # некоректне значення = 10000
+        assert next(x for x in wr_get_contests() if x["id"] == c2["id"])["pts_div"] == 10000
+
+    def test_no_nominations_no_general_sheet(self, admin):
+        c = make_contest(admin)
+        admin.post(f"/api/results/{c['id']}", json={"Учасник1": {"bytes": 9000, "edits": 1, "articles": 1,
+                                                                  "perProject": {self.HOST: {"list": [
+                                                                      {"title": "Т", "bytes": 9000, "created": True}]}}}})
+        wb = self._book(admin, c)
+        assert wb.sheetnames == ["Усі статті", "Топ 10 створених", "Топ 10 поліпшених",
+                                 "Найбільший внесок", "Кількість статей"]
+
+    def test_discovered_nominations_without_config(self, admin):
+        c = self._setup(admin, nominations="")
+        wb = self._book(admin, c)
+        assert "Кримськотатарська спадщина" in wb.sheetnames and "Стріткод" in wb.sheetnames
+
+    def test_localized_en(self, admin):
+        c = self._setup(admin)
+        admin.get("/?lang=en")
+        wb = self._book(admin, c)
+        assert wb.sheetnames[0] == "All articles" and "Biggest contribution" in wb.sheetnames
+        ws = wb["All articles"]
+        assert ws["G2"].value in ("Yes", "No") and ws["C2"].value in ("created", "expanded")
+        assert '"Yes"' in ws["F2"].value
+        admin.get("/?lang=uk")
+
+    def test_no_data_message(self, admin):
+        pytest.importorskip("xlsxwriter")
+        c = make_contest(admin)
+        r = admin.get(f"/export/{c['id']}/results.xlsx")
+        assert r.status_code == 409 and "Перевірити внесок" in r.data.decode("utf-8")
+
+    def test_admin_only(self, admin):
+        c = self._setup(admin)
+        login_as(admin, "jury1", "jurypass")
+        assert admin.get(f"/export/{c['id']}/results.xlsx").status_code in (302, 401, 403)
+        admin.get("/logout")
+        assert admin.get(f"/export/{c['id']}/results.xlsx").status_code in (302, 401, 403)
+
+    def test_button_visible_for_admin(self, admin):
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert f'id="xlsxbtn"' in html and f"/export/{c['id']}/results.xlsx" in html
+
+    def test_cell_text_sanitised(self, admin):
+        c = make_contest(admin)
+        admin.post(f"/api/results/{c['id']}", json={"Учасник1": {"bytes": 9000, "edits": 1, "articles": 1,
+                                                                  "perProject": {self.HOST: {"list": [
+                                                                      {"title": "=SUM(1)\x0b" + "я" * 40000,
+                                                                       "bytes": 9000, "created": True}]}}}})
+        ws = self._book(admin, c)["Усі статті"]
+        assert ws["A2"].data_type == "s" and ws["A2"].value.startswith("=SUM(1)") and "\x0b" not in ws["A2"].value
+        assert len(ws["A2"].value) <= 32000
+
+
+class TestSpecialNominations:
+    def test_nomination_settings_saved(self, admin):
+        c = make_contest(admin)
+        admin.post("/admin/contest/save", data={
+            "id": c["id"], "name": c["name"],
+            "projects": "https://uk.wikivoyage.org/wiki/Головна_сторінка",
+            "participants": "Учасник1", "formula": "bytes / 1000",
+            "template": "https://uk.wikivoyage.org/wiki/Шаблон:Test_2026",
+            "start": "2026-01-01", "end": "2026-12-31",
+            "nom_param": "номінація",
+            "nominations": "Крим = кримськотатарська спадщина; кримськотатарська\n\n  Нові постаті  \n",
+        })
+        saved = next(x for x in wr_get_contests() if x["id"] == c["id"])
+        assert saved["nom_param"] == "номінація"
+        assert saved["nominations"] == "Крим = кримськотатарська спадщина; кримськотатарська\nНові постаті"
+
+    def test_scores_csv_has_nomination_column(self, admin):
+        c = make_contest(admin)
+        admin.post("/api/score", json={"contest": c["id"], "participant": "Учасник1",
+                                       "article": "Стаття А", "value": 3})
+        import json as _j
+        with wr.app.app_context():
+            wr.db().execute("INSERT OR REPLACE INTO results VALUES(?,?,?)",
+                (c["id"], _j.dumps({"Учасник1": {"perProject": {"uk.wikivoyage.org": {"list": [
+                    {"title": "Стаття А", "bytes": 4000, "created": True, "noms": ["Крим"]}]}}}}), 0))
+            wr.db().commit()
+        text = admin.get(f"/export/{c['id']}/scores.csv").data.decode("utf-8-sig")
+        assert "Спецномінації" in text.splitlines()[0] and "Крим" in text
+
+
 # ── Доступність: axe-core у реальному браузері (пропускається, якщо немає playwright/axe/Chrome) ──
 class TestAccessibility:
     AXE = os.environ.get("AXE_JS", "/home/claude/a11y/node_modules/axe-core/axe.min.js")
