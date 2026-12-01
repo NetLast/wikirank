@@ -113,7 +113,8 @@ def init_db():
                        ("opt_status", "INTEGER DEFAULT 0"), ("cat_featured", "TEXT DEFAULT ''"),
                        ("cat_good", "TEXT DEFAULT ''"), ("cat_list", "TEXT DEFAULT ''"), ("src_tag", "TEXT DEFAULT ''"), ("min_expand", "INTEGER DEFAULT 0"), ("scope_refs", "INTEGER DEFAULT 0"),
                        ("scope_images", "INTEGER DEFAULT 0"), ("patrol", "INTEGER DEFAULT 0"),
-                       ("patrol_end", "TEXT DEFAULT ''"), ("nom_param", "TEXT DEFAULT ''"), ("nominations", "TEXT DEFAULT ''")):
+                       ("patrol_end", "TEXT DEFAULT ''"), ("nom_param", "TEXT DEFAULT ''"), ("nominations", "TEXT DEFAULT ''"),
+                       ("pts_div", "INTEGER DEFAULT 10000")):
         if _col not in cols:
             con.execute(f"ALTER TABLE contests ADD COLUMN {_col} {_ddl}")
     if "min_bytes" not in cols:
@@ -695,6 +696,74 @@ for _l, _d in _PAUTO.items():
 
 _NOM = {'uk': {'nom_param': 'Параметр спецномінації в шаблоні', 'nom_list': 'Спецномінації (за потреби)', 'nom_list_ph': 'кримськотатарська спадщина\nнові постаті = нові персоналії; постаті', 'nom_h': 'Номінацію беруть із параметра шаблону, наприклад {{…|номінація=кримськотатарська спадщина}}. Шаблон читається там, де він стоїть (стаття або сторінка обговорення). Якщо список нижче порожній, показуються всі значення, знайдені в шаблонах. Якщо заповнений: один рядок — одна номінація; після знака «=» можна вказати синоніми через «;». Кілька номінацій в одному параметрі розділяйте «;».', 'nom_title': 'Спецномінації', 'nom_h2': 'Статті, позначені в шаблоні спецномінацією, з рейтингом за середнім балом журі. Дані беруться з останньої «Перевірки внеску».', 'nom_none': 'Номінацій у даних немає. Вкажіть параметр шаблону в налаштуваннях і запустіть «Перевірити внесок» ще раз.', 'nom_articles': 'статей', 'nom_scored': 'оцінено', 'nom_avg': 'сер. бал', 'nom_csv': 'CSV (номінації)', 'tip_nom_csv': 'Вивантажити рейтинги всіх спецномінацій у CSV', 'nom_chip': 'Номінація'}, 'en': {'nom_param': 'Special-nomination parameter in the template', 'nom_list': 'Special nominations (optional)', 'nom_list_ph': 'crimean tatar heritage\nnew figures = new persons; figures', 'nom_h': 'The nomination is taken from a template parameter, e.g. {{…|номінація=crimean tatar heritage}}. The template is read where it sits (article or talk page). If the list below is empty, every value found in templates is shown. If filled: one line per nomination; after “=” you can give synonyms separated by “;”. Separate several nominations in one parameter with “;”.', 'nom_title': 'Special nominations', 'nom_h2': 'Articles marked with a special nomination in the template, ranked by average jury score. Data comes from the last “Check contribution”.', 'nom_none': 'No nominations in the data. Set the template parameter in the settings and run “Check contribution” again.', 'nom_articles': 'articles', 'nom_scored': 'scored', 'nom_avg': 'avg score', 'nom_csv': 'CSV (nominations)', 'tip_nom_csv': 'Download the rankings of all special nominations as CSV', 'nom_chip': 'Nomination'}, 'pl': {'nom_param': 'Parametr nominacji specjalnej w szablonie', 'nom_list': 'Nominacje specjalne (opcjonalnie)', 'nom_list_ph': 'dziedzictwo tatarów krymskich\nnowe postacie = nowe osoby; postacie', 'nom_h': 'Nominację bierze się z parametru szablonu, np. {{…|номінація=dziedzictwo tatarów krymskich}}. Szablon jest czytany tam, gdzie stoi (artykuł lub strona dyskusji). Jeśli lista poniżej jest pusta, pokazywane są wszystkie wartości znalezione w szablonach. Jeśli wypełniona: jeden wiersz to jedna nominacja; po „=” można podać synonimy oddzielone „;”. Kilka nominacji w jednym parametrze rozdzielaj „;”.', 'nom_title': 'Nominacje specjalne', 'nom_h2': 'Artykuły oznaczone w szablonie nominacją specjalną, z rankingiem wg średniej oceny jury. Dane pochodzą z ostatniego „Sprawdź wkład”.', 'nom_none': 'Brak nominacji w danych. Ustaw parametr szablonu w ustawieniach i uruchom „Sprawdź wkład” ponownie.', 'nom_articles': 'artykułów', 'nom_scored': 'ocenionych', 'nom_avg': 'śr. ocena', 'nom_csv': 'CSV (nominacje)', 'tip_nom_csv': 'Pobierz rankingi wszystkich nominacji specjalnych jako CSV', 'nom_chip': 'Nominacja'}}
 for _l, _d in _NOM.items():
+    T[_l].update(_d)
+
+# ── Таблиця результатів (XLSX) ───────────────────────────────
+_XLSX = {
+ 'uk': dict(
+    xlsx_btn="Таблиця (XLSX)",
+    tip_xlsx="Створити Excel-таблицю результатів: усі статті, номінації, топи та рейтинги учасників (з формулами)",
+    pts_div="Дільник конкурсних балів у таблиці",
+    tip_pts_div="У таблиці XLSX бали статті = додані байти × оцінка журі ÷ це число. За замовчуванням 10000",
+    pts_div_h="Стосується таблиці «Таблиця (XLSX)»: конкурсні бали статті = додані байти × середня оцінка журі ÷ дільник, лише для зарахованих статей. Формулу можна змінити і в самому Excel: усі підсумки перерахуються.",
+    xlsx_nodata="Немає даних про внесок. Спершу натисніть «Перевірити внесок».",
+    xlsx_missing="На сервері не встановлено бібліотеку xlsxwriter (pip install xlsxwriter).",
+    xlsx_back="← Назад",
+    xl_s_all="Усі статті", xl_s_general="Загальна категорія", xl_s_top_c="Топ 10 створених",
+    xl_s_top_e="Топ 10 поліпшених", xl_s_rank_pts="Найбільший внесок", xl_s_rank_cnt="Кількість статей",
+    xl_h=["Стаття", "Учасник", "Тип", "Додано байтів", "Оцінка журі", "Конкурсні бали", "Зараховано",
+          "Номінація", "Оцінки членів журі", "Коментарі журі", "Причина незарахування", "Посилання",
+          "Джерело номінації"],
+    xl_hr=["Місце", "Учасник", "Зараховано створених", "Зараховано поліпшених", "Усього зараховано",
+           "Конкурсні бали"],
+    xl_yes="Так", xl_no="Ні", xl_kc="створено", xl_ke="доповнено", xl_general="Загальна",
+    xl_uniq="Рейтинг унікальних учасників — найкраща стаття кожного",
+    xl_r_small="Менше {n} байтів", xl_r_part="Внесок учасника менший за {n} байтів",
+    xl_r_scope="Поза обсягом перевірки", xl_r_unrev="Не оцінено", xl_r_zero="Нульова оцінка",
+    xl_r_manual="Не зараховується"),
+ 'en': dict(
+    xlsx_btn="Table (XLSX)",
+    tip_xlsx="Create an Excel table of results: all articles, nominations, top lists and participant rankings (with formulas)",
+    pts_div="Contest points divisor in the table",
+    tip_pts_div="In the XLSX table an article's points = bytes added × jury score ÷ this number. Default 10000",
+    pts_div_h="Applies to the “Table (XLSX)” export: an article's contest points = bytes added × average jury score ÷ the divisor, for counted articles only. You can also change the formula in Excel itself: all totals recalculate.",
+    xlsx_nodata="There is no contribution data yet. Run “Check contributions” first.",
+    xlsx_missing="The xlsxwriter library is not installed on the server (pip install xlsxwriter).",
+    xlsx_back="← Back",
+    xl_s_all="All articles", xl_s_general="General category", xl_s_top_c="Top 10 created",
+    xl_s_top_e="Top 10 expanded", xl_s_rank_pts="Biggest contribution", xl_s_rank_cnt="Article count",
+    xl_h=["Article", "Participant", "Type", "Bytes added", "Jury score", "Contest points", "Counted",
+          "Nomination", "Jury members' scores", "Jury comments", "Reason not counted", "Link",
+          "Nomination source"],
+    xl_hr=["Rank", "Participant", "Counted created", "Counted expanded", "Total counted", "Contest points"],
+    xl_yes="Yes", xl_no="No", xl_kc="created", xl_ke="expanded", xl_general="General",
+    xl_uniq="Unique participants ranking — each participant's best article",
+    xl_r_small="Under {n} bytes", xl_r_part="Participant's contribution under {n} bytes",
+    xl_r_scope="Outside the review scope", xl_r_unrev="Not reviewed", xl_r_zero="Zero score",
+    xl_r_manual="Not counted"),
+ 'pl': dict(
+    xlsx_btn="Tabela (XLSX)",
+    tip_xlsx="Utwórz tabelę Excel z wynikami: wszystkie artykuły, nominacje, rankingi top i uczestników (z formułami)",
+    pts_div="Dzielnik punktów konkursowych w tabeli",
+    tip_pts_div="W tabeli XLSX punkty artykułu = dodane bajty × ocena jury ÷ ta liczba. Domyślnie 10000",
+    pts_div_h="Dotyczy eksportu „Tabela (XLSX)”: punkty konkursowe artykułu = dodane bajty × średnia ocena jury ÷ dzielnik, tylko dla zaliczonych artykułów. Formułę można zmienić także w samym Excelu: wszystkie sumy przeliczą się.",
+    xlsx_nodata="Brak danych o wkładzie. Najpierw uruchom „Sprawdź wkład”.",
+    xlsx_missing="Na serwerze nie zainstalowano biblioteki xlsxwriter (pip install xlsxwriter).",
+    xlsx_back="← Wstecz",
+    xl_s_all="Wszystkie artykuły", xl_s_general="Kategoria ogólna", xl_s_top_c="Top 10 utworzonych",
+    xl_s_top_e="Top 10 rozbudowanych", xl_s_rank_pts="Największy wkład", xl_s_rank_cnt="Liczba artykułów",
+    xl_h=["Artykuł", "Uczestnik", "Typ", "Dodane bajty", "Ocena jury", "Punkty konkursowe", "Zaliczony",
+          "Nominacja", "Oceny członków jury", "Komentarze jury", "Powód niezaliczenia", "Link",
+          "Źródło nominacji"],
+    xl_hr=["Miejsce", "Uczestnik", "Zaliczone utworzone", "Zaliczone rozbudowane", "Razem zaliczone",
+           "Punkty konkursowe"],
+    xl_yes="Tak", xl_no="Nie", xl_kc="utworzony", xl_ke="rozbudowany", xl_general="Ogólna",
+    xl_uniq="Ranking unikalnych uczestników — najlepszy artykuł każdego",
+    xl_r_small="Poniżej {n} bajtów", xl_r_part="Wkład uczestnika poniżej {n} bajtów",
+    xl_r_scope="Poza zakresem oceny", xl_r_unrev="Nieocenione", xl_r_zero="Zerowa ocena",
+    xl_r_manual="Niezaliczony"),
+}
+for _l, _d in _XLSX.items():
     T[_l].update(_d)
 
 import re as _re
@@ -2384,6 +2453,9 @@ ADMIN_TPL = """
    <label class="lbl" title="{{t.tip_min_created}}" for="f_min_created_8">{{t.min_created}}</label>
    <input id="f_min_created_8" type="number" name="min_created" min="0" step="1" style="max-width:160px" title="{{t.tip_min_created}}" value="{{(edit_contest.min_created or 0) if edit_contest else 0}}">
    {{hint_help(t.min_created_h)}}
+   <label class="lbl" title="{{t.tip_pts_div}}" for="f_pts_div_9">{{t.pts_div}}</label>
+   <input id="f_pts_div_9" type="number" name="pts_div" min="1" step="1" style="max-width:160px" title="{{t.tip_pts_div}}" value="{{(edit_contest.pts_div or 10000) if edit_contest else 10000}}">
+   {{hint_help(t.pts_div_h)}}
    {% if edit_contest %}
    <div id="minExpWarn" class="hint" style="display:none;margin-top:6px;padding:8px 10px;border-radius:8px"></div>
    <script>
@@ -2526,6 +2598,7 @@ ANALYSIS_TPL = """
    
    {% if me.role=='admin' %}
    <a id="scorescsv" title="{{t.tip_scores_csv}}" class="btn-s" style="text-decoration:none;padding:8px 14px" href="/export/{{cid}}/scores.csv">{{t.scores_csv}}</a>
+   <a id="xlsxbtn" title="{{t.tip_xlsx}}" class="btn-s" style="text-decoration:none;padding:8px 14px" href="/export/{{cid}}/results.xlsx">{{t.xlsx_btn}}</a>
    <button id="runbtn" class="btn-p" title="{{t.tip_check}}" onclick="runCheck()">{{t.check}}</button>
    {% else %}
    <span class="hint" style="align-self:center;max-width:200px;text-align:right">{{t.jury_no_check}}</span>
@@ -2886,11 +2959,12 @@ def contest_save():
     min_expand = parse_min_expand(f.get("min_expand"))
     min_created = parse_min_expand(f.get("min_created"))
     min_bytes = parse_min_expand(f.get("min_bytes"))
+    pts_div = parse_min_expand(f.get("pts_div")) or 10000  # дільник балів у XLSX: 0/порожнє = 10000
     scope_refs, scope_images = chk("scope_refs"), chk("scope_images")
     db().execute("""INSERT INTO contests(id,name,template,projects,participants,formula,start,end,
         tpl_talk_only,review_scope,opt_refs,opt_images,opt_status,cat_featured,cat_good,cat_list,src_tag,min_expand,
-        scope_refs,scope_images,patrol,patrol_end,min_created,min_bytes,nom_param,nominations)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        scope_refs,scope_images,patrol,patrol_end,min_created,min_bytes,nom_param,nominations,pts_div)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET name=excluded.name,template=excluded.template,
         projects=excluded.projects,participants=excluded.participants,
         formula=excluded.formula,start=excluded.start,end=excluded.end,
@@ -2900,7 +2974,7 @@ def contest_save():
         scope_refs=excluded.scope_refs,scope_images=excluded.scope_images,
         patrol=excluded.patrol,patrol_end=excluded.patrol_end,
         min_created=excluded.min_created,min_bytes=excluded.min_bytes,
-        nom_param=excluded.nom_param,nominations=excluded.nominations""",
+        nom_param=excluded.nom_param,nominations=excluded.nominations,pts_div=excluded.pts_div""",
         (cid, f.get("name", "").strip(), f.get("template", "").strip(),
          json.dumps(projects), json.dumps(participants), formula,
          f.get("start", ""), f.get("end", ""), chk("tpl_talk_only"), scope,
@@ -2909,7 +2983,8 @@ def contest_save():
          f.get("cat_list", "").strip(), f.get("src_tag", "").strip(), min_expand,
          scope_refs, scope_images, chk("patrol"), f.get("patrol_end", "").strip(),
          min_created, min_bytes, f.get("nom_param", "").strip()[:60],
-         "\n".join(x.strip() for x in f.get("nominations", "").splitlines() if x.strip())[:2000]))
+         "\n".join(x.strip() for x in f.get("nominations", "").splitlines() if x.strip())[:2000],
+         pts_div))
     # журі конкурсу: оновлюємо лише склад; оцінки, перевірки та призначення не чіпаємо
     valid = {r["login"] for r in db().execute("SELECT login FROM users WHERE role='jury'")}
     chosen = [j for j in f.getlist("jury") if j in valid]
@@ -3451,6 +3526,310 @@ def export_scores(cid):
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename=\"{safe}_scores.csv\"; "
                              f"filename*=UTF-8''{quote(contest['name'] + '_scores.csv')}"})
+
+# ── Експорт XLSX: таблиця результатів кампанії ───────────────
+_XL_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+def _xl_txt(v, limit=32000):
+    """Текст для клітинки: без керівних символів, що ламають XML, і не довший за ліміт Excel."""
+    return _XL_BAD.sub("", "" if v is None else str(v))[:limit]
+
+def _xl_score(v):
+    v = float(v)
+    return "%.1f" % v if abs(round(v, 1) - v) < 1e-9 else "%g" % v
+
+def _xl_key(s):
+    return " ".join(str(s).casefold().split())
+
+def _xl_cap(s):
+    s = str(s).strip()
+    return s[:1].upper() + s[1:]
+
+def _xl_sheet_name(name, used):
+    """Допустима й унікальна назва аркуша (до 31 символу, без []:*?/\\)."""
+    base = " ".join(re.sub(r"[\[\]:*?/\\]", " ", str(name)).split()).strip("'")[:31] or "Sheet"
+    cand, n = base, 1
+    while cand.casefold() in used:
+        n += 1
+        suf = f" {n}"
+        cand = base[:31 - len(suf)] + suf
+    used.add(cand.casefold())
+    return cand
+
+def xl_collect(cid, contest, t):
+    """Усі статті конкурсу з оцінками, причинами незарахування та номінаціями.
+    Повертає (список статей, [(ключ номінації, назва)] у порядку аркушів)."""
+    rr = db().execute("SELECT data FROM results WHERE contest_id=?", (cid,)).fetchone()
+    results = json.loads(rr["data"]) if rr else {}
+    assess = get_assess(cid)
+    names = {u["login"]: u["name"] for u in db().execute("SELECT login, name FROM users")}
+    scope = contest.get("review_scope") or "all"
+    flags = scope_flags(contest)
+    min_exp, min_new, min_b = scope_min(contest), scope_min_new(contest), scope_min_bytes(contest)
+    div = _nonneg(contest.get("pts_div")) or 10000
+    param = (contest.get("nom_param") or "").strip() or "номінація"
+    arts, seen = [], set()
+    for user in contest["participants"]:
+        r = results.get(user)
+        if not r:
+            continue
+        a = assess.get(user, {})
+        small_part = bool(min_b) and (r.get("bytes") or 0) < min_b
+        for host, pp in (r.get("perProject") or {}).items():
+            for it in (pp.get("list") or []):
+                title = it.get("title")
+                if not title or (user, title) in seen:
+                    continue  # оцінки зберігаються за (учасник, стаття): дубль з іншого проєкту не рахуємо вдруге
+                seen.add((user, title))
+                created = bool(it.get("created"))
+                nb = int(it.get("bytes") or 0)
+                ad = a.get(title) or {}
+                manual = ad.get("excluded")
+                sc = (ad.get("raw_scores") if manual else ad.get("scores")) or {}
+                vals = {j: v for j, v in sc.items() if v is not None}
+                avg = round(sum(vals.values()) / len(vals), 4) if vals else None
+                auto = []
+                thr = min_new if created else min_exp
+                if thr and nb < thr:
+                    auto.append(t["xl_r_small"].format(n=thr))
+                if small_part:
+                    auto.append(t["xl_r_part"].format(n=min_b))
+                if not in_scope(it, scope, flags, 0, 0):
+                    auto.append(t["xl_r_scope"])
+                if avg is None:
+                    if not auto and not manual:
+                        auto.append(t["xl_r_unrev"])
+                elif avg == 0:
+                    auto.append(t["xl_r_zero"])
+                reasons = ([(manual.get("reason") or "").strip() or t["xl_r_manual"]] if manual else []) + auto
+                counted = not reasons
+                arts.append({
+                    "user": user, "title": title, "created": created, "bytes": nb, "avg": avg,
+                    "counted": counted, "reason": "; ".join(reasons),
+                    "pts": round(nb * avg / div, 6) if counted else 0,
+                    "jurors": "; ".join(f"{names.get(j, j)}: {_xl_score(v)}" for j, v in
+                                        sorted(vals.items(), key=lambda kv: names.get(kv[0], kv[0]).casefold())),
+                    "comments": " | ".join(f"{c.get('jury')} ({c.get('date')}): {c.get('text')}"
+                                           for c in ad.get("comments", [])),
+                    "url": f"https://{host}/wiki/{quote(title.replace(' ', '_'))}",
+                    "raw_noms": [str(x).strip() for x in (it.get("noms") or []) if str(x).strip()],
+                })
+    # аркуші спецномінацій: за списком із налаштувань або за знайденими значеннями
+    cfg = [ln.strip() for ln in (contest.get("nominations") or "").splitlines() if ln.strip()]
+    order, disp = [], {}
+    if cfg:
+        for ln in cfg:
+            name = ln.split("=", 1)[0].strip()
+            k = _xl_key(name)
+            if k and k not in disp:
+                disp[k] = _xl_cap(name)
+                order.append(k)
+    else:
+        cnt = {}
+        for a in arts:
+            for nm in a["raw_noms"]:
+                k = _xl_key(nm)
+                disp.setdefault(k, _xl_cap(nm))
+                cnt[k] = cnt.get(k, 0) + 1
+        order = sorted(cnt, key=lambda k: (-cnt[k], disp[k]))
+    for a in arts:
+        ks = []
+        for nm in a["raw_noms"]:
+            k = _xl_key(nm)
+            if k in disp and k not in ks:
+                ks.append(k)
+        a["nk"] = ks
+        a["nom_txt"] = "; ".join(disp[k] for k in ks) or t["xl_general"]
+        a["src"] = "; ".join(f"{param} = {disp[k]}" for k in ks)
+    return arts, [(k, disp[k]) for k in order]
+
+def build_results_xlsx(contest, arts, noms, t):
+    """Книга XLSX: усі статті, загальна категорія, топи, спецномінації та два рейтинги учасників.
+    Конкурсні бали й підсумки — живі формули Excel (разом із кешованими значеннями для переглядачів)."""
+    import xlsxwriter
+    div = _nonneg(contest.get("pts_div")) or 10000
+    yes, no, kc, ke = t["xl_yes"], t["xl_no"], t["xl_kc"], t["xl_ke"]
+    buf = io.BytesIO()
+    wb = xlsxwriter.Workbook(buf, {"in_memory": True})
+    wb.set_properties({"title": _xl_txt(contest.get("name"), 200)})
+    f_hdr = wb.add_format({"bold": True, "font_color": "#FFFFFF", "bg_color": "#174C60",
+                           "text_wrap": True, "valign": "vcenter"})
+    f_int = wb.add_format({"num_format": "#,##0"})
+    f_dec = wb.add_format({"num_format": "0.00"})
+    f_url = wb.add_format({"font_color": "#0563C1", "underline": 1})
+    f_band = wb.add_format({"bold": True, "bg_color": "#DCE9F5"})
+    f_bad = wb.add_format({"bg_color": "#FCE8E6"})
+    widths = [43, 23, 17, 18, 16, 19, 15, 32, 35, 48, 35, 45, 45]
+
+    used = set()
+    n_all = _xl_sheet_name(t["xl_s_all"], used)
+    has_nom = bool(noms)
+    n_gen = _xl_sheet_name(t["xl_s_general"], used) if has_nom else None
+    n_tc = _xl_sheet_name(t["xl_s_top_c"], used)
+    n_te = _xl_sheet_name(t["xl_s_top_e"], used)
+    n_nom = {k: _xl_sheet_name(name, used) for k, name in noms}
+    n_rp = _xl_sheet_name(t["xl_s_rank_pts"], used)
+    n_rc = _xl_sheet_name(t["xl_s_rank_cnt"], used)
+    ws_all = wb.add_worksheet(n_all)
+    ws_gen = wb.add_worksheet(n_gen) if has_nom else None
+    ws_tc, ws_te = wb.add_worksheet(n_tc), wb.add_worksheet(n_te)
+    ws_nom = {k: wb.add_worksheet(n_nom[k]) for k, _ in noms}
+    ws_rp, ws_rc = wb.add_worksheet(n_rp), wb.add_worksheet(n_rc)
+
+    q = "'" + n_all.replace("'", "''") + "'"
+    ordered = sorted(arts, key=lambda a: (not a["counted"], a["user"], a["title"]))
+    row_of = {id(a): i + 2 for i, a in enumerate(ordered)}  # номер рядка в Excel (1 = заголовок)
+    last = len(ordered) + 1
+
+    def sheet_setup(ws, nrows, ncols=13, filt=True):
+        ws.write_row(0, 0, t["xl_h"] if ncols == 13 else t["xl_hr"], f_hdr)
+        ws.set_row(0, 30)
+        for c, w in enumerate(widths[:ncols]):
+            ws.set_column(c, c, w)
+        ws.freeze_panes(1, 0)
+        if filt and nrows:
+            ws.autofilter(0, 0, nrows, ncols - 1)
+
+    def bad_rows(ws, first, lastrow):
+        ws.conditional_format(first - 1, 0, lastrow - 1, 12,
+                              {"type": "formula", "criteria": f'=$G{first}="{no}"', "format": f_bad})
+
+    def put(ws, r, a, main):
+        x = r + 1  # номер рядка в Excel
+        ws.write_string(r, 0, _xl_txt(a["title"]))
+        ws.write_string(r, 1, _xl_txt(a["user"]))
+        ws.write_string(r, 2, kc if a["created"] else ke)
+        ws.write_number(r, 3, a["bytes"], f_int)
+        if a["avg"] is None:
+            ws.write_blank(r, 4, None, f_dec)
+        else:
+            ws.write_number(r, 4, a["avg"], f_dec)
+        if main:
+            ws.write_formula(r, 5, f'=IF(G{x}="{yes}",D{x}*E{x}/{div},0)', f_dec, a["pts"])
+            ws.write_string(r, 6, yes if a["counted"] else no)
+        else:
+            src = row_of[id(a)]
+            ws.write_formula(r, 5, f"={q}!F{src}", f_dec, a["pts"])
+            ws.write_formula(r, 6, f"={q}!G{src}", None, yes if a["counted"] else no)
+        for col, key in ((7, "nom_txt"), (8, "jurors"), (9, "comments"), (10, "reason"), (12, "src")):
+            txt = _xl_txt(a[key])
+            if txt:
+                ws.write_string(r, col, txt)
+            else:
+                ws.write_blank(r, col, None)   # порожні клітинки справді порожні (фільтри, підрахунки)
+        if r < 60000 and len(a["url"]) < 2000:
+            ws.write_url(r, 11, a["url"], f_url, string=a["url"])
+        else:
+            ws.write_string(r, 11, a["url"])
+
+    # 1. усі статті
+    sheet_setup(ws_all, len(ordered))
+    for i, a in enumerate(ordered, 1):
+        put(ws_all, i, a, True)
+    bad_rows(ws_all, 2, max(last, 2))
+
+    def by_value(a):  # зараховані — за балами, решта — за оцінкою журі
+        return -(a["pts"] if a["counted"] else (a["avg"] or 0))
+
+    def fill_list(ws, items):
+        items = sorted(items, key=lambda a: (not a["counted"], by_value(a)))
+        sheet_setup(ws, len(items))
+        for i, a in enumerate(items, 1):
+            put(ws, i, a, False)
+        bad_rows(ws, 2, max(len(items) + 1, 2))
+
+    # 2. загальна категорія: статті без спецномінацій
+    if has_nom:
+        fill_list(ws_gen, [a for a in ordered if not a["nk"]])
+
+    # 3. топи: лише загальна категорія; другий блок — найкраща стаття кожного учасника
+    def fill_top(ws, created):
+        pool = sorted((a for a in ordered if not a["nk"] and a["counted"] and a["created"] == created),
+                      key=lambda a: -a["pts"])
+        first = pool[:10]
+        uniq, seen_u = [], set()
+        for a in pool:
+            if a["user"] not in seen_u:
+                seen_u.add(a["user"])
+                uniq.append(a)
+            if len(uniq) == 10:
+                break
+        sheet_setup(ws, 0)
+        for i, a in enumerate(first, 1):
+            put(ws, i, a, False)
+        ws.write_string(13, 0, t["xl_uniq"], f_band)
+        for c in range(1, 13):
+            ws.write_blank(13, c, None, f_band)
+        ws.write_row(14, 0, t["xl_h"], f_hdr)
+        ws.set_row(14, 30)
+        for i, a in enumerate(uniq):
+            put(ws, 15 + i, a, False)
+        bad_rows(ws, 2, 11)
+        bad_rows(ws, 16, 25)
+
+    fill_top(ws_tc, True)
+    fill_top(ws_te, False)
+
+    # 4. спецномінації
+    for k, _name in noms:
+        fill_list(ws_nom[k], [a for a in ordered if k in a["nk"]])
+
+    # 5. рейтинги учасників
+    per = {}
+    for a in ordered:
+        d = per.setdefault(a["user"], [0, 0, 0.0])
+        if a["counted"]:
+            d[0 if a["created"] else 1] += 1
+            d[2] += a["pts"]
+
+    def fill_rank(ws, key):
+        users = sorted(per, key=lambda u: key(u, per[u]))
+        sheet_setup(ws, 0, ncols=6)
+        for c, w in enumerate((12, 28, 25, 25, 24, 22)):
+            ws.set_column(c, c, w)
+        for i, u in enumerate(users, 1):
+            x = i + 1
+            d = per[u]
+            ws.write_number(i, 0, i)
+            ws.write_string(i, 1, _xl_txt(u))
+            ws.write_formula(i, 2, f'=COUNTIFS({q}!$B$2:$B${last},B{x},{q}!$C$2:$C${last},"{kc}",'
+                                   f'{q}!$G$2:$G${last},"{yes}")', None, d[0])
+            ws.write_formula(i, 3, f'=COUNTIFS({q}!$B$2:$B${last},B{x},{q}!$C$2:$C${last},"{ke}",'
+                                   f'{q}!$G$2:$G${last},"{yes}")', None, d[1])
+            ws.write_formula(i, 4, f"=C{x}+D{x}", None, d[0] + d[1])
+            ws.write_formula(i, 5, f"=SUMIF({q}!$B$2:$B${last},B{x},{q}!$F$2:$F${last})", f_dec, round(d[2], 6))
+
+    fill_rank(ws_rp, lambda u, d: (-round(d[2], 6), u))
+    fill_rank(ws_rc, lambda u, d: (-(d[0] + d[1]), u))
+    wb.close()
+    return buf.getvalue()
+
+@app.route("/export/<cid>/results.xlsx")
+@admin_required
+def export_results_xlsx(cid):
+    """Таблиця результатів кампанії у форматі XLSX з формулами (лише адмін)."""
+    contest = next((c for c in get_contests() if c["id"] == cid), None)
+    if not contest:
+        return "Not found", 404
+    t = T[lang()]
+
+    def page(msg, code):
+        back = url_for("index", view="analysis", contest=cid)
+        return Response(f'<!doctype html><meta charset="utf-8"><title>XLSX</title>'
+                        f'<p style="font:16px sans-serif;margin:24px">{_esc(msg)}</p>'
+                        f'<p style="font:16px sans-serif;margin:24px"><a href="{_esc(back)}">{_esc(t["xlsx_back"])}</a></p>',
+                        status=code, mimetype="text/html")
+    arts, noms = xl_collect(cid, contest, t)
+    if not arts:
+        return page(t["xlsx_nodata"], 409)
+    try:
+        data = build_results_xlsx(contest, arts, noms, t)
+    except ImportError:
+        return page(t["xlsx_missing"], 501)
+    safe = re.sub(r"[^A-Za-z0-9_\-]", "", re.sub(r"\s+", "_", contest["name"])) or "contest"
+    return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=\"{safe}_results.xlsx\"; "
+                             f"filename*=UTF-8''{quote(contest['name'] + '_results.xlsx')}"})
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
