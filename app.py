@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS patrol_results(
 CREATE TABLE IF NOT EXISTS article_copyvio(
   contest_id TEXT, participant TEXT, article TEXT, confidence REAL, url TEXT, violation TEXT,
   checked TEXT, by_name TEXT, PRIMARY KEY(contest_id, participant, article));
+CREATE TABLE IF NOT EXISTS article_trans(
+  contest_id TEXT, participant TEXT, article TEXT, data TEXT, checked TEXT, by_name TEXT,
+  PRIMARY KEY(contest_id, participant, article));
 CREATE TABLE IF NOT EXISTS article_aisigns(
   contest_id TEXT, participant TEXT, article TEXT, level TEXT, data TEXT, checked TEXT, by_name TEXT,
   PRIMARY KEY(contest_id, participant, article));
@@ -892,6 +895,92 @@ ai_bulk='Sprawdź wszystkie pod kątem AI',
 for _l, _d in _AIS.items():
     T[_l].update(_d)
 
+_TR = {
+ 'uk': dict(
+    tr_bulk="Зібрати дані про переклади", tip_tr_bulk="Для нових статей: відповідники в en/ru через Вікідані, розміри, ознаки перекладу",
+    tr_redo="перезібрати вже зібрані", tr_run="Збираю", tr_done="Зібрано", tr_fail="помилок", tr_stop="Зупинити",
+    tr_export="Експорт: переклади", tip_tr_export="XLSX: нові статті, їхні en/ru-версії та позначені переклади",
+    tr_nodata="Немає зібраних даних про переклади. Спершу натисніть «Зібрати дані про переклади».",
+    tr_s_sum="Підсумок", tr_s_all="Усі нові", tr_s_cmp="Порівняння", tr_s_both="Більші за обидві", tr_s_mark="Позначені переклади",
+    tr_h=["Стаття українською","Номінація","Дата створення","UA, байт","EN, байт","RU, байт","UA − EN, байт","UA відносно EN, %",
+          "UA − RU, байт","UA відносно RU, %","Більша за обидві","Позначка перекладу","Стаття UA","Стаття EN","Стаття RU",
+          "Початок коментаря","Учасник","Підстава","Достовірність","Вікідані"],
+    tr_t_all="Усі новостворені статті конкурсу", tr_t_cmp="Мають відповідник англійською або російською",
+    tr_t_both="Українська стаття більша і за EN, і за RU", tr_t_mark="Позначені переклади (тег, шаблон або коментар першої правки)",
+    tr_sub="Конкурс «{n}» · {c} статей · значення в байтах",
+    tr_sum_sub="Порівняння новостворених українських статей з відповідниками в англійській і російській Вікіпедіях",
+    tr_k_ind="Показник", tr_k_cnt="Кількість", tr_k_cmp="Порівняння", tr_k_nom="Номінація", tr_k_new="Нових статей",
+    tr_k_lang="Мова джерела", tr_k_tr="Перекладів", tr_k_user="Учасник", tr_k_how="Як читати результати",
+    tr_r_total="Усього новостворених у конкурсі", tr_r_coll="Зібрано даних про статті", tr_r_either="З відповідником EN або RU",
+    tr_r_en="Мають EN", tr_r_ru="Мають RU", tr_r_both="Мають EN і RU", tr_r_none="Без EN та RU",
+    tr_r_mark="Позначені як переклади", tr_r_high="з них висока достовірність", tr_r_mid="з них середня достовірність",
+    tr_c_gen="UA більша за EN", tr_c_len="UA менша за EN", tr_c_gru="UA більша за RU", tr_c_lru="UA менша за RU",
+    tr_c_gboth="UA більша за обидві",
+    tr_conf_high="висока (тег або шаблон)", tr_conf_mid="середня (лише коментар)", tr_conf_none="немає",
+    tr_ev_tag="тег перекладу", tr_ev_tpl="шаблон", tr_ev_cmt="коментар", tr_unknown="не визначено",
+    tr_n1="У книзі лише статті, створені в конкурсі на uk.wikipedia, для яких зібрано дані (на {d}).",
+    tr_n2="Додатна різниця UA − EN / UA − RU означає, що українська сторінка більша. Від'ємна — менша.",
+    tr_n3="Байти враховують вікірозмітку, шаблони, посилання і відмінності кодування мов; це не тотожне обсягу тексту.",
+    tr_n4="Позначка перекладу = тег Content Translation на першій правці, шаблон перекладу на статті чи сторінці обговорення або запис у коментарі першої правки. Відсутність позначки не доводить, що перекладу не було.",
+    tr_n5="Розміри всіх версій поточні на момент збору даних, а не на дату конкурсу. «?» у позначці перекладу — мову джерела не визначено."),
+ 'en': dict(
+    tr_bulk="Collect translation data", tip_tr_bulk="For new articles: en/ru counterparts via Wikidata, sizes, translation evidence",
+    tr_redo="re-collect already collected", tr_run="Collecting", tr_done="Collected", tr_fail="errors", tr_stop="Stop",
+    tr_export="Export: translations", tip_tr_export="XLSX: new articles, their en/ru versions and marked translations",
+    tr_nodata="No translation data collected yet. Press “Collect translation data” first.",
+    tr_s_sum="Summary", tr_s_all="All new", tr_s_cmp="Comparison", tr_s_both="Larger than both", tr_s_mark="Marked translations",
+    tr_h=["Article in Ukrainian","Nomination","Created","UA, bytes","EN, bytes","RU, bytes","UA − EN, bytes","UA vs EN, %",
+          "UA − RU, bytes","UA vs RU, %","Larger than both","Translation mark","UA article","EN article","RU article",
+          "Summary start","Participant","Basis","Confidence","Wikidata"],
+    tr_t_all="All new articles of the contest", tr_t_cmp="Have an English or Russian counterpart",
+    tr_t_both="Ukrainian article is larger than both EN and RU", tr_t_mark="Marked translations (tag, template or first edit summary)",
+    tr_sub="Contest “{n}” · {c} articles · values in bytes",
+    tr_sum_sub="Comparison of new Ukrainian articles with their English and Russian counterparts",
+    tr_k_ind="Metric", tr_k_cnt="Count", tr_k_cmp="Comparison", tr_k_nom="Nomination", tr_k_new="New articles",
+    tr_k_lang="Source language", tr_k_tr="Translations", tr_k_user="Participant", tr_k_how="How to read the results",
+    tr_r_total="New articles in the contest", tr_r_coll="Articles with collected data", tr_r_either="With an EN or RU counterpart",
+    tr_r_en="Have EN", tr_r_ru="Have RU", tr_r_both="Have EN and RU", tr_r_none="Without EN and RU",
+    tr_r_mark="Marked as translations", tr_r_high="of them high confidence", tr_r_mid="of them medium confidence",
+    tr_c_gen="UA larger than EN", tr_c_len="UA smaller than EN", tr_c_gru="UA larger than RU", tr_c_lru="UA smaller than RU",
+    tr_c_gboth="UA larger than both",
+    tr_conf_high="high (tag or template)", tr_conf_mid="medium (summary only)", tr_conf_none="none",
+    tr_ev_tag="translation tag", tr_ev_tpl="template", tr_ev_cmt="edit summary", tr_unknown="unknown",
+    tr_n1="Only new contest articles on uk.wikipedia with collected data are included (as of {d}).",
+    tr_n2="A positive UA − EN / UA − RU difference means the Ukrainian page is larger; negative means smaller.",
+    tr_n3="Bytes include wikitext, templates, links and encoding differences between languages; this is not the same as text volume.",
+    tr_n4="Translation mark = a Content Translation tag on the first edit, a translation template on the article or its talk page, or a note in the first edit summary. No mark does not prove it was not a translation.",
+    tr_n5="Sizes of all versions are current at the time of collection, not at the contest date. “?” in the translation mark means the source language is unknown."),
+ 'pl': dict(
+    tr_bulk="Zbierz dane o tłumaczeniach", tip_tr_bulk="Dla nowych artykułów: odpowiedniki en/ru przez Wikidane, rozmiary, ślady tłumaczenia",
+    tr_redo="zbierz ponownie już zebrane", tr_run="Zbieram", tr_done="Zebrano", tr_fail="błędów", tr_stop="Zatrzymaj",
+    tr_export="Eksport: tłumaczenia", tip_tr_export="XLSX: nowe artykuły, ich wersje en/ru i oznaczone tłumaczenia",
+    tr_nodata="Brak zebranych danych o tłumaczeniach. Najpierw naciśnij „Zbierz dane o tłumaczeniach”.",
+    tr_s_sum="Podsumowanie", tr_s_all="Wszystkie nowe", tr_s_cmp="Porównanie", tr_s_both="Większe od obu", tr_s_mark="Oznaczone tłumaczenia",
+    tr_h=["Artykuł po ukraińsku","Nominacja","Data utworzenia","UA, bajtów","EN, bajtów","RU, bajtów","UA − EN, bajtów","UA względem EN, %",
+          "UA − RU, bajtów","UA względem RU, %","Większy od obu","Oznaczenie tłumaczenia","Artykuł UA","Artykuł EN","Artykuł RU",
+          "Początek opisu","Uczestnik","Podstawa","Wiarygodność","Wikidane"],
+    tr_t_all="Wszystkie nowo utworzone artykuły konkursu", tr_t_cmp="Mają odpowiednik angielski lub rosyjski",
+    tr_t_both="Artykuł ukraiński jest większy i od EN, i od RU", tr_t_mark="Oznaczone tłumaczenia (znacznik, szablon lub opis pierwszej edycji)",
+    tr_sub="Konkurs „{n}” · {c} artykułów · wartości w bajtach",
+    tr_sum_sub="Porównanie nowych artykułów ukraińskich z odpowiednikami w angielskiej i rosyjskiej Wikipedii",
+    tr_k_ind="Wskaźnik", tr_k_cnt="Liczba", tr_k_cmp="Porównanie", tr_k_nom="Nominacja", tr_k_new="Nowych artykułów",
+    tr_k_lang="Język źródła", tr_k_tr="Tłumaczeń", tr_k_user="Uczestnik", tr_k_how="Jak czytać wyniki",
+    tr_r_total="Nowe artykuły w konkursie", tr_r_coll="Artykuły z zebranymi danymi", tr_r_either="Z odpowiednikiem EN lub RU",
+    tr_r_en="Mają EN", tr_r_ru="Mają RU", tr_r_both="Mają EN i RU", tr_r_none="Bez EN i RU",
+    tr_r_mark="Oznaczone jako tłumaczenia", tr_r_high="w tym wysoka wiarygodność", tr_r_mid="w tym średnia wiarygodność",
+    tr_c_gen="UA większy niż EN", tr_c_len="UA mniejszy niż EN", tr_c_gru="UA większy niż RU", tr_c_lru="UA mniejszy niż RU",
+    tr_c_gboth="UA większy niż oba",
+    tr_conf_high="wysoka (znacznik lub szablon)", tr_conf_mid="średnia (tylko opis edycji)", tr_conf_none="brak",
+    tr_ev_tag="znacznik tłumaczenia", tr_ev_tpl="szablon", tr_ev_cmt="opis edycji", tr_unknown="nieustalony",
+    tr_n1="W skoroszycie są tylko nowe artykuły konkursu z uk.wikipedia, dla których zebrano dane (stan na {d}).",
+    tr_n2="Dodatnia różnica UA − EN / UA − RU oznacza, że strona ukraińska jest większa; ujemna — mniejsza.",
+    tr_n3="Bajty obejmują wikitekst, szablony, linki i różnice kodowania języków; to nie to samo co objętość tekstu.",
+    tr_n4="Oznaczenie tłumaczenia = znacznik Content Translation w pierwszej edycji, szablon tłumaczenia na artykule lub jego stronie dyskusji albo wzmianka w opisie pierwszej edycji. Brak oznaczenia nie dowodzi, że to nie było tłumaczenie.",
+    tr_n5="Rozmiary wszystkich wersji są aktualne w chwili zbierania danych, a nie na datę konkursu. „?” w oznaczeniu tłumaczenia oznacza nieustalony język źródła."),
+}
+for _l, _d in _TR.items():
+    T[_l].update(_d)
+
 import re as _re
 from markupsafe import Markup as _Markup, escape as _esc
 _help_n = [0]
@@ -1687,6 +1776,7 @@ let SCROLL_RESET=false;
 let MTAB='article';   // 'article' | 'history' | 'copyvio' | 'ai'
 let COPYVIO={{cvjson|safe}};const CV_RUN=new Set(),CV_FRAME=new Set(),CV_ERR={};
 let AISIGNS={{aijson|safe}};const AI_RUN=new Set(),AI_ERR={};
+let TRDONE=new Set({{trjson|safe}});
 const JURY_LIST={{juryjson|safe}};
 const SCOPE={{((contest.review_scope or 'all') if contest else 'all')|tojson}};
 const MIN_BYTES={{((contest.min_bytes or 0) if contest else 0)|int}}; // мінімальний внесок учасника (налаштування конкурсу; 0 = вимкнено)
@@ -1851,7 +1941,7 @@ function slot(user,title){const a=ASSESS[user]&&ASSESS[user][title];return a||{s
 function isReviewed(user,title){return legacyDone(user)||(slot(user,title).reviewed||[]).indexOf(JURY_LOGIN)>=0}
 function isMine(user,title){return (slot(user,title).assigned||[]).indexOf(JURY_LOGIN)>=0}
 function juryName(login){const j=JURY_LIST.find(x=>x.login===login);return j?j.name:login}
-function applyState(d){ASSESS=d.assess;if(d.copyvio)COPYVIO=d.copyvio;if(d.aisigns)AISIGNS=d.aisigns}
+function applyState(d){ASSESS=d.assess;if(d.copyvio)COPYVIO=d.copyvio;if(d.aisigns)AISIGNS=d.aisigns;if(d.trkeys)TRDONE=new Set(d.trkeys)}
 async function reloadState(){const r=await fetch('/api/state/'+CID);applyState(await r.json())}
 async function setReviewed(user,title,val){
  await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -2193,6 +2283,43 @@ async function runAiBulk(){
  };
  await Promise.all([worker(),worker()]);
  AI_BULK.run=false;aiBulkRender();render();
+}
+let TR_BULK={run:false,stop:false,done:0,total:0,fail:0};
+function trBulkRender(){
+ const el=document.getElementById('trbulk');if(!el)return;
+ const b=TR_BULK;
+ el.innerHTML='<div style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap">'
+  +'<label class="hint" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="trredo" '+(b.run?'disabled ':'')+'> '+esc(T.tr_redo)+'</label>'
+  +(b.run?'<button class="btn-s" onclick="TR_BULK.stop=true">'+esc(T.tr_stop)+'</button>'
+         :'<button class="btn-s" title="'+esc(T.tip_tr_bulk)+'" onclick="runTrBulk()">'+esc(T.tr_bulk)+'</button>')
+  +'<a class="btn-s" style="text-decoration:none;padding:8px 14px" title="'+esc(T.tip_tr_export)+'" href="/export/'+encodeURIComponent(CID)+'/translations.xlsx">'+esc(T.tr_export)+'</a></div>'
+  +(b.total?'<div class="hint mono" role="status" aria-live="polite" style="margin-top:4px;text-align:right">'+(b.run?esc(T.tr_run):esc(T.tr_done))+': '+b.done+' / '+b.total+(b.fail?' · '+esc(T.tr_fail)+': '+b.fail:'')+'</div>':'');
+}
+async function runTrBulk(){
+ if(TR_BULK.run)return;
+ const redo=!!(document.getElementById('trredo')||{}).checked;
+ const todo=[];
+ CONTEST.participants.forEach(u=>{const r=RESULTS?RESULTS[u]:null;if(!r)return;
+  const pp=r.perProject['uk.wikipedia.org'];
+  ((pp&&pp.list)||[]).filter(it=>it.created&&inScope(it)).forEach(it=>{if(redo||!TRDONE.has(u+'||'+it.title))todo.push({user:u,title:it.title})})});
+ TR_BULK={run:true,stop:false,done:0,total:todo.length,fail:0};
+ trBulkRender();
+ let idx=0;
+ const worker=async()=>{
+  while(idx<todo.length&&!TR_BULK.stop){
+   const a=todo[idx++];
+   try{
+    const r=await fetch('/api/translation',{method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({contest:CID,participant:a.user,article:a.title,host:'uk.wikipedia.org'})});
+    const d=await r.json();
+    if(!r.ok||d.error)TR_BULK.fail++;else TRDONE.add(a.user+'||'+a.title);
+   }catch(e){TR_BULK.fail++}
+   TR_BULK.done++;
+   if(TR_BULK.done%5===0)trBulkRender();
+  }
+ };
+ await Promise.all([worker(),worker()]);
+ TR_BULK.run=false;trBulkRender();
 }
 function aiPane(m){
  const key=m.user+'||'+m.title,a=AISIGNS[key],run=AI_RUN.has(key);
@@ -2647,7 +2774,7 @@ function render(){
  el.querySelectorAll('.art-filt-btn').forEach(b=>{b.onclick=function(){setArtFilter(this.dataset.f)}});
  el.querySelectorAll('.rev-filt-btn').forEach(b=>{b.onclick=function(){setRevFilter(this.dataset.f)}});
  document.getElementById('csvlink').href='/export/'+CID+'.csv?quant='+(QUANT?1:0)+'&qual='+(QUAL?1:0)+(SORT_KEY?'&sort='+SORT_KEY:'');
- renderLoad();renderStatusBox();renderPatrolBox();aiBulkRender();
+ renderLoad();renderStatusBox();renderPatrolBox();aiBulkRender();trBulkRender();
  renderModal();
 }
 window.addEventListener('DOMContentLoaded',()=>{render();if(AUTORUN&&!IS_JURY&&CONTEST)runCheck()});
@@ -2873,7 +3000,7 @@ ANALYSIS_TPL = """
    {% endif %}
   </div>
   <div id="runbar" style="margin-top:6px"></div>
-  {% if me.role=='admin' %}<div id="aibulk" style="margin-top:8px"></div>{% endif %}
+  {% if me.role=='admin' %}<div id="aibulk" style="margin-top:8px"></div><div id="trbulk" style="margin-top:8px"></div>{% endif %}
  </div>
 </div>
 <div id="statusbox" class="card" style="display:none"></div>
@@ -3208,6 +3335,7 @@ def index():
         ajson=json.dumps(assess, ensure_ascii=False),
         cvjson=json.dumps(get_copyvio(contest["id"]) if contest else {}, ensure_ascii=False),
         aijson=json.dumps(get_aisigns(contest["id"]) if contest else {}, ensure_ascii=False),
+        trjson=json.dumps(get_trkeys(contest["id"]) if contest else [], ensure_ascii=False),
         juryjson=json.dumps([{"login": u.login, "name": u.name, "role": u.role,
                               "inc": u.login in ((contest.jury or []) if contest else [])} for u in users
                              if me.role == "admin" or u.login == me.login],
@@ -3624,7 +3752,7 @@ def api_state(cid):
         return jsonify(error="forbidden"), 403
     return jsonify(assess=get_assess(cid, None if session["user"]["role"] == "admin"
                                      else session["user"]["login"]),
-                   copyvio=get_copyvio(cid), aisigns=get_aisigns(cid))
+                   copyvio=get_copyvio(cid), aisigns=get_aisigns(cid), trkeys=get_trkeys(cid))
 
 # ── Експорт CSV ──────────────────────────────────────────────
 @app.route("/export/<cid>.csv")
@@ -4091,6 +4219,166 @@ def api_aisigns():
     db().commit()
     return jsonify(ok=True, result=res)
 
+# ── Переклади: en/ru-відповідники через Вікідані, розміри, ознаки перекладу ─────────
+TR_HOST = "uk.wikipedia.org"
+TR_TAGS = {"contenttranslation", "contenttranslation-v2", "sectiontranslation"}
+TR_TEMPLATES = ["Перекладена стаття", "Перекладена сторінка", "Частково перекладена стаття",
+                "Завершити переклад", "Переклад", "Переклад поганої якості"]
+_TR_SEM = threading.BoundedSemaphore(3)
+_TR_LANG_TPL = re.compile(r"\{\{\s*(?:Перекладена\s+(?:стаття|сторінка)|Частково\s+перекладена\s+стаття)\s*\|\s*"
+                          r"(?:1\s*=\s*)?([A-Za-z][A-Za-z-]{1,11})\s*[|}]", re.I)
+_TR_LANG_LINK = re.compile(r"\[\[:([a-z]{2,3}(?:-[a-z]{2,8})?):", re.I)
+_TR_KEY = re.compile(r"перекл|translat|перевод", re.I)
+_TR_WORDS = {"англійськ": "en", "російськ": "ru", "польськ": "pl", "німецьк": "de", "французьк": "fr",
+             "іспанськ": "es", "італійськ": "it", "білоруськ": "be", "чеськ": "cs", "словацьк": "sk",
+             "турецьк": "tr", "шведськ": "sv", "японськ": "ja", "китайськ": "zh", "нідерландськ": "nl",
+             "португальськ": "pt", "угорськ": "hu", "румунськ": "ro", "болгарськ": "bg", "сербськ": "sr",
+             "хорватськ": "hr", "литовськ": "lt", "латиськ": "lv", "естонськ": "et", "фінськ": "fi",
+             "данськ": "da", "норвезьк": "no", "грецьк": "el", "іврит": "he", "арабськ": "ar",
+             "перськ": "fa", "корейськ": "ko", "казахськ": "kk", "вірменськ": "hy", "грузинськ": "ka",
+             "english": "en", "russian": "ru"}
+TR_LANGNAMES = {"en": "англійська", "ru": "російська", "pl": "польська", "de": "німецька", "fr": "французька",
+                "es": "іспанська", "it": "італійська", "be": "білоруська", "cs": "чеська", "sk": "словацька",
+                "tr": "турецька", "sv": "шведська", "ja": "японська", "zh": "китайська", "nl": "нідерландська",
+                "pt": "португальська", "hu": "угорська", "ro": "румунська", "bg": "болгарська", "sr": "сербська",
+                "hr": "хорватська", "lt": "литовська", "lv": "латиська", "et": "естонська", "fi": "фінська",
+                "da": "данська", "no": "норвезька", "el": "грецька", "he": "іврит", "ar": "арабська",
+                "fa": "перська", "ko": "корейська", "kk": "казахська", "hy": "вірменська", "ka": "грузинська"}
+
+def _api_json(host, params):
+    """Запит до api.php Вікіпедії або Вікідані (інші хости заборонені)."""
+    if host != "www.wikidata.org" and not _CV_HOST.match(host or ""):
+        raise ValueError("unsupported host")
+    q = urllib.parse.urlencode(params)
+    req = urllib.request.Request(f"https://{host}/w/api.php?{q}", headers={"User-Agent": CV_UA})
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+def _wp_url(host, title):
+    return f"https://{host}/wiki/{quote(title.replace(' ', '_'))}"
+
+def tr_evidence(first, tmpl_names, tpl_lang):
+    """Ознаки перекладу: [{kind, detail}], мова джерела (код або ''), достовірність 'high'|'mid'|'none'."""
+    ev, lang = [], ""
+    for tg in (first or {}).get("tags") or []:
+        if tg in TR_TAGS:
+            ev.append({"kind": "tag", "detail": tg})
+    for nm in tmpl_names:
+        ev.append({"kind": "template", "detail": nm})
+    cm = (first or {}).get("comment") or ""
+    if cm.startswith(("Створена сторінка:", "Створено сторінку:", "Created page with")):
+        cm = ""  # автоматичний підсумок із початком тексту статті — не пояснення автора
+    link = _TR_LANG_LINK.search(cm)
+    if _TR_KEY.search(cm) or link:
+        ev.append({"kind": "comment", "detail": cm[:200]})
+    if tpl_lang:
+        lang = tpl_lang.lower()
+    elif link:
+        lang = link.group(1).lower()
+    elif _TR_KEY.search(cm):
+        low = cm.lower()
+        for stem, code in _TR_WORDS.items():
+            if stem in low:
+                lang = code
+                break
+    kinds = {e["kind"] for e in ev}
+    conf = "high" if kinds & {"tag", "template"} else ("mid" if kinds else "none")
+    return ev, lang, conf
+
+def tr_collect(title):
+    """Збирає дані по одній статті ukwiki: розміри uk/en/ru, Q-номер, ознаки перекладу."""
+    base = {"action": "query", "format": "json", "formatversion": "2"}
+    d = _api_json(TR_HOST, {**base, "titles": title, "redirects": "1",
+                            "prop": "info|pageprops|langlinks", "ppprop": "wikibase_item", "lllimit": "max"})
+    pg = (d.get("query", {}).get("pages") or [{}])[0]
+    if pg.get("missing") or not pg.get("title"):
+        raise RuntimeError("page not found")
+    ukt = pg["title"]
+    qid = (pg.get("pageprops") or {}).get("wikibase_item") or ""
+    langlinks = {l["lang"]: l["title"] for l in (pg.get("langlinks") or []) if l.get("lang") in ("en", "ru")}
+    out = {"qid": qid, "uk": {"title": ukt, "url": _wp_url(TR_HOST, ukt), "bytes": int(pg.get("length") or 0)}}
+    # перша правка
+    d = _api_json(TR_HOST, {**base, "titles": ukt, "prop": "revisions", "rvdir": "newer", "rvlimit": "1",
+                            "rvprop": "ids|timestamp|user|comment|tags"})
+    rv = ((d.get("query", {}).get("pages") or [{}])[0].get("revisions") or [{}])[0]
+    first = {"id": rv.get("revid"), "ts": rv.get("timestamp") or "", "user": rv.get("user") or "",
+             "comment": rv.get("comment") or "", "tags": rv.get("tags") or []}
+    # шаблони на статті й на сторінці обговорення
+    tnames = ["Шаблон:" + n for n in TR_TEMPLATES]
+    found, talk_title = set(), "Обговорення:" + ukt
+    d = _api_json(TR_HOST, {**base, "titles": f"{ukt}|{talk_title}", "prop": "templates", "tlnamespace": "10",
+                            "tllimit": "max", "tltemplates": "|".join(tnames)})
+    talk_has = False
+    for p in d.get("query", {}).get("pages") or []:
+        for tp in p.get("templates") or []:
+            nm = tp["title"].split(":", 1)[-1]
+            found.add(nm)
+            if p.get("ns") == 1:
+                talk_has = True
+    tpl_lang = ""
+    if talk_has:
+        d = _api_json(TR_HOST, {**base, "titles": talk_title, "prop": "revisions", "rvprop": "content", "rvslots": "main"})
+        txt = (((d.get("query", {}).get("pages") or [{}])[0].get("revisions") or [{}])[0]
+               .get("slots", {}).get("main", {}).get("content")) or ""
+        m = _TR_LANG_TPL.search(txt)
+        tpl_lang = m.group(1) if m else ""
+    ev, lang, conf = tr_evidence(first, sorted(found), tpl_lang)
+    # відповідники en/ru через Вікідані (запасний варіант: міжмовні посилання)
+    titles = {}
+    if qid:
+        d = _api_json("www.wikidata.org", {**base, "action": "wbgetentities", "ids": qid, "props": "sitelinks",
+                                           "sitefilter": "enwiki|ruwiki"})
+        sl = ((d.get("entities") or {}).get(qid) or {}).get("sitelinks") or {}
+        for code in ("en", "ru"):
+            if sl.get(code + "wiki"):
+                titles[code] = sl[code + "wiki"]["title"]
+    else:
+        titles = dict(langlinks)
+    for code in ("en", "ru"):
+        out[code] = None
+        if titles.get(code):
+            host = f"{code}.wikipedia.org"
+            d = _api_json(host, {**base, "titles": titles[code], "redirects": "1", "prop": "info"})
+            p = (d.get("query", {}).get("pages") or [{}])[0]
+            if p.get("title") and not p.get("missing"):
+                out[code] = {"title": p["title"], "url": _wp_url(host, p["title"]), "bytes": int(p.get("length") or 0)}
+    out.update(first=first, evidence=ev, translated=bool(ev), src_lang=lang, confidence=conf)
+    return out
+
+def get_trkeys(cid):
+    return [f"{r['participant']}||{r['article']}" for r in
+            db().execute("SELECT participant, article FROM article_trans WHERE contest_id=?", (cid,))]
+
+def get_trans(cid):
+    out = {}
+    for r in db().execute("SELECT * FROM article_trans WHERE contest_id=?", (cid,)):
+        out[(r["participant"], r["article"])] = json.loads(r["data"])
+    return out
+
+@app.route("/api/translation", methods=["POST"])
+@login_required
+def api_translation():
+    """Збір даних про переклад для однієї нової статті ukwiki; результат зберігається."""
+    d = request.get_json() or {}
+    cid, participant, article = d.get("contest"), d.get("participant"), (d.get("article") or "").strip()
+    if not cid or not contest_access(cid):
+        return jsonify(error="forbidden"), 403
+    contest = next((c for c in get_contests() if c["id"] == cid), None)
+    if not contest or participant not in contest["participants"] or not article or d.get("host") != TR_HOST:
+        return jsonify(error="bad request"), 400
+    try:
+        with _TR_SEM:
+            res = tr_collect(article)
+    except Exception as e:
+        return jsonify(error=str(e)[:300]), 502
+    res["article_input"] = article
+    now, who = time.strftime("%Y-%m-%d %H:%M"), session["user"]["name"]
+    res["collected"] = now
+    db().execute("INSERT OR REPLACE INTO article_trans VALUES(?,?,?,?,?,?)",
+                 (cid, participant, article, json.dumps(res, ensure_ascii=False), now, who))
+    db().commit()
+    return jsonify(ok=True, result=res)
+
 # ── Експорт XLSX: таблиця результатів кампанії ───────────────
 _XL_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -4394,6 +4682,276 @@ def export_results_xlsx(cid):
     return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": f"attachment; filename=\"{safe}_results.xlsx\"; "
                              f"filename*=UTF-8''{quote(contest['name'] + '_results.xlsx')}"})
+
+def build_translations_xlsx(contest, rows, created_total, t, noms=()):
+    """XLSX про переклади нових статей: «Підсумок», «Усі нові», «Порівняння», «Більші за обидві»,
+    «Позначені переклади». rows: [{"user","title","data","nom","nk"}]. Розрахункові стовпці — формули з кешем."""
+    import datetime as _dt
+    import xlsxwriter
+    bio = io.BytesIO()
+    wb = xlsxwriter.Workbook(bio, {"in_memory": True})
+    F = lambda **k: wb.add_format({"font_name": "Calibri", **k})
+    f_title = F(bold=True, font_size=18, font_color="#FFFFFF", bg_color="#1C3553", valign="vcenter")
+    f_title2 = F(bold=True, font_size=15, font_color="#FFFFFF", bg_color="#1C3553", valign="vcenter")
+    f_sub = F(font_size=10, font_color="#38526C", bg_color="#EAF1F8", valign="vcenter")
+    f_sub3 = F(font_size=11, font_color="#38526C", bg_color="#EAF1F8", valign="vcenter")
+    f_hd = F(bold=True, font_size=10, font_color="#FFFFFF", bg_color="#27607C", text_wrap=True, valign="vcenter")
+    f_hd11 = F(bold=True, font_size=11, font_color="#FFFFFF", bg_color="#27607C", valign="vcenter")
+    f_txt = F(font_size=10, valign="top")
+    f_cnt = F(font_size=11, num_format="#,##0")
+    f_lab = F(font_size=10)
+    f_int = F(font_size=11, num_format=r"#,##0;[RED]\(#,##0\)", valign="top")
+    f_pct = F(font_size=11, num_format=r"0.0\%", valign="top")
+    f_date = F(font_size=11, num_format=r"dd\.mm\.yyyy", valign="top")
+    f_lnk = F(font_size=10, font_color="#0645AD", underline=1, valign="top")
+    f_note = F(font_size=10, font_color="#40566A", text_wrap=True, valign="top")
+    f_noteh = F(bold=True, font_size=11, font_color="#27607C")
+    green, red = F(font_color="#007A54"), F(font_color="#BE3038")
+    yes, no = t["xl_yes"], t["xl_no"]
+    H = t["tr_h"]
+    evl = {"tag": t["tr_ev_tag"], "template": t["tr_ev_tpl"], "comment": t["tr_ev_cmt"]}
+    confl = {"high": t["tr_conf_high"], "mid": t["tr_conf_mid"], "none": t["tr_conf_none"]}
+    names = {"sum": t["tr_s_sum"], "all": t["tr_s_all"], "cmp": t["tr_s_cmp"], "both": t["tr_s_both"], "mark": t["tr_s_mark"]}
+    q = lambda k: "'" + names[k].replace("'", "''") + "'!"
+
+    def uk_b(x):
+        return (x["data"].get("uk") or {}).get("bytes") or 0
+
+    def bytes_of(x, k):
+        o = x["data"].get(k)
+        return o["bytes"] if o else None
+
+    def larger_both(x):
+        e, r, u = bytes_of(x, "en"), bytes_of(x, "ru"), uk_b(x)
+        return e is not None and r is not None and u > e and u > r
+
+    def cut(txt):
+        txt = (txt or "").replace("\n", " ")
+        return txt if len(txt) <= 150 else txt[:150] + "…"
+
+    def when(x):
+        ts = (x["data"].get("first") or {}).get("ts") or ""
+        try:
+            return _dt.datetime.strptime(ts[:10], "%Y-%m-%d")
+        except ValueError:
+            return None
+
+    def mark(x):
+        d = x["data"]
+        return (d.get("src_lang") or "?") if d.get("translated") else ""
+
+    rows = sorted(rows, key=lambda x: (-uk_b(x), x["title"]))
+    both_rows = [x for x in rows if larger_both(x)]
+    cmp_rows = [x for x in rows if x["data"].get("en") or x["data"].get("ru")]
+    mark_rows = [x for x in rows if x["data"].get("translated")]
+    sheets = {k: wb.add_worksheet(names[k]) for k in ("sum", "all", "cmp", "both", "mark")}
+
+    def data_sheet(ws, title, items):
+        widths = {0: 35, 1: 27, 2: 17, 3: 15, 4: 15, 5: 15, 6: 16, 7: 15, 8: 16, 9: 15, 10: 17, 11: 19, 12: 29, 13: 29,
+                  14: 29, 15: 46, 16: 22, 17: 26, 18: 26, 19: 12}
+        for c, w in widths.items():
+            ws.set_column(c, c, w)
+        ws.merge_range(0, 0, 0, 15, title, f_title2)
+        ws.merge_range(1, 0, 1, 15, t["tr_sub"].format(n=contest["name"], c=len(items)), f_sub)
+        ws.set_row(0, 35)
+        ws.set_row(1, 25)
+        ws.set_row(3, 33)
+        for c, h in enumerate(H):
+            ws.write(3, c, h, f_hd)
+        ws.freeze_panes(4, 1)
+        for i, x in enumerate(items):
+            r, R = 4 + i, 5 + i
+            d = x["data"]
+            uk = d.get("uk") or {}
+            e, rr = d.get("en"), d.get("ru")
+            ub, eb, rb = uk_b(x), (e or {}).get("bytes"), (rr or {}).get("bytes")
+            ws.write(r, 0, uk.get("title") or x["title"], f_txt)
+            ws.write(r, 1, x.get("nom") or "", f_txt)
+            dt = when(x)
+            if dt:
+                ws.write_datetime(r, 2, dt, f_date)
+            ws.write_number(r, 3, ub, f_int)
+            for col, v in ((4, eb), (5, rb)):
+                if v is not None:
+                    ws.write_number(r, col, v, f_int)
+            ws.write_formula(r, 6, f'=IF(E{R}="","",D{R}-E{R})', f_int, (ub - eb) if eb is not None else "")
+            ws.write_formula(r, 7, f'=IF(E{R}="","",ROUND(100*(D{R}/E{R}-1),1))', f_pct,
+                             round(100 * (ub / eb - 1), 1) if eb else "")
+            ws.write_formula(r, 8, f'=IF(F{R}="","",D{R}-F{R})', f_int, (ub - rb) if rb is not None else "")
+            ws.write_formula(r, 9, f'=IF(F{R}="","",ROUND(100*(D{R}/F{R}-1),1))', f_pct,
+                             round(100 * (ub / rb - 1), 1) if rb else "")
+            if eb is None or rb is None:
+                cached = "—"
+            else:
+                cached = yes if (ub > eb and ub > rb) else no
+            ws.write_formula(r, 10, f'=IF(OR(E{R}="",F{R}=""),"—",IF(AND(D{R}>E{R},D{R}>F{R}),"{yes}","{no}"))', f_txt, cached)
+            ws.write(r, 11, mark(x), f_txt)
+            ws.write_url(r, 12, uk.get("url") or "", f_lnk, string=uk.get("url") or "")
+            for col, o in ((13, e), (14, rr)):
+                if o:
+                    ws.write_url(r, col, o["url"], f_lnk, string=o["url"])
+            ws.write(r, 15, cut((d.get("first") or {}).get("comment")), f_txt)
+            ws.write(r, 16, x["user"], f_txt)
+            ws.write(r, 17, "; ".join(dict.fromkeys(evl.get(k["kind"], k["kind"]) for k in d.get("evidence") or [])), f_txt)
+            ws.write(r, 18, confl.get(d.get("confidence") or "none") if d.get("translated") else "", f_txt)
+            if d.get("qid"):
+                ws.write_url(r, 19, f"https://www.wikidata.org/wiki/{d['qid']}", f_lnk, string=d["qid"])
+        last = 4 + len(items)
+        rng = f"{5}:{max(last, 5)}"
+        for col in ("G", "I"):
+            ws.conditional_format(f"{col}5:{col}{max(last, 5)}", {"type": "cell", "criteria": ">", "value": 0, "format": green})
+            ws.conditional_format(f"{col}5:{col}{max(last, 5)}", {"type": "cell", "criteria": "<", "value": 0, "format": red})
+        return max(last, 5)
+
+    L_all = data_sheet(sheets["all"], t["tr_t_all"], rows)
+    L_cmp = data_sheet(sheets["cmp"], t["tr_t_cmp"], cmp_rows)
+    L_both = data_sheet(sheets["both"], t["tr_t_both"], both_rows)
+    L_mark = data_sheet(sheets["mark"], t["tr_t_mark"], mark_rows)
+    sheets["all"].autofilter(3, 0, L_all - 1, len(H) - 1)
+
+    # ── Підсумок ──
+    ws = sheets["sum"]
+    for c, w in {0: 34, 1: 15, 2: 4, 3: 30, 4: 15, 5: 4, 6: 32, 7: 14, 8: 14, 9: 8}.items():
+        ws.set_column(c, c, w)
+    ws.merge_range(0, 0, 1, 9, contest["name"], f_title)
+    ws.merge_range(2, 0, 2, 9, t["tr_sum_sub"], f_sub3)
+    ws.set_row(0, 26)
+    ws.set_row(1, 26)
+    ws.set_row(2, 28)
+    ws.set_row(4, 25)
+    A, ca = q("all"), lambda col: f"{q('all')}{col}5:{col}{L_all}"
+    n = len(rows)
+    n_en = sum(1 for x in rows if x["data"].get("en"))
+    n_ru = sum(1 for x in rows if x["data"].get("ru"))
+    n_both = sum(1 for x in rows if x["data"].get("en") and x["data"].get("ru"))
+    n_cmp = len(cmp_rows)
+
+    def cnt_pos(k, sign):
+        c = 0
+        for x in rows:
+            o = bytes_of(x, k)
+            if o is not None and (uk_b(x) - o) * sign > 0:
+                c += 1
+        return c
+    hc = sum(1 for x in mark_rows if x["data"].get("confidence") == "high")
+    mc = sum(1 for x in mark_rows if x["data"].get("confidence") == "mid")
+    ws.write(4, 0, t["tr_k_ind"], f_hd11)
+    ws.write(4, 1, t["tr_k_cnt"], f_hd11)
+    left = [
+        (t["tr_r_total"], None, created_total),
+        (t["tr_r_coll"], f"=COUNTA({ca('A')})", n),
+        (t["tr_r_either"], f"=COUNTA({q('cmp')}A5:A{L_cmp})", n_cmp),
+        (t["tr_r_en"], f'=COUNTIF({ca("E")},">0")', n_en),
+        (t["tr_r_ru"], f'=COUNTIF({ca("F")},">0")', n_ru),
+        (t["tr_r_both"], f'=COUNTIFS({ca("E")},">0",{ca("F")},">0")', n_both),
+        (t["tr_r_none"], "=B7-B8", n - n_cmp),
+        (t["tr_r_mark"], f"=COUNTA({q('mark')}A5:A{L_mark})", len(mark_rows)),
+        (t["tr_r_high"], f'=COUNTIF({ca("S")},"{t["tr_conf_high"]}")', hc),
+        (t["tr_r_mid"], f'=COUNTIF({ca("S")},"{t["tr_conf_mid"]}")', mc),
+    ]
+    for i, (lab, fml, val) in enumerate(left):
+        ws.write(5 + i, 0, lab, f_lab)
+        if fml:
+            ws.write_formula(5 + i, 1, fml, f_cnt, val)
+        else:
+            ws.write_number(5 + i, 1, val, f_cnt)
+    ws.write(4, 3, t["tr_k_cmp"], f_hd11)
+    ws.write(4, 4, t["tr_k_cnt"], f_hd11)
+    mid = [
+        (t["tr_c_gen"], f'=COUNTIF({ca("G")},">0")', cnt_pos("en", 1)),
+        (t["tr_c_len"], f'=COUNTIF({ca("G")},"<0")', cnt_pos("en", -1)),
+        (t["tr_c_gru"], f'=COUNTIF({ca("I")},">0")', cnt_pos("ru", 1)),
+        (t["tr_c_lru"], f'=COUNTIF({ca("I")},"<0")', cnt_pos("ru", -1)),
+        (t["tr_c_gboth"], f'=COUNTIF({ca("K")},"{yes}")', len(both_rows)),
+    ]
+    for i, (lab, fml, val) in enumerate(mid):
+        ws.write(5 + i, 3, lab, f_lab)
+        ws.write_formula(5 + i, 4, fml, f_cnt, val)
+    # мови джерела
+    langs = {}
+    for x in mark_rows:
+        langs[mark(x)] = langs.get(mark(x), 0) + 1
+    r0 = 5 + len(mid) + 1
+    ws.write(r0, 3, t["tr_k_lang"], f_hd11)
+    ws.write(r0, 4, t["tr_k_tr"], f_hd11)
+    for i, (code, cn) in enumerate(sorted(langs.items(), key=lambda kv: (-kv[1], kv[0]))):
+        lab = t["tr_unknown"] if code == "?" else f"{TR_LANGNAMES.get(code, code)} ({code})"
+        crit = "~?" if code == "?" else code
+        ws.write(r0 + 1 + i, 3, lab, f_lab)
+        ws.write_formula(r0 + 1 + i, 4, f'=COUNTIF({ca("L")},"{crit}")', f_cnt, cn)
+    # номінації
+    ws.write(4, 6, t["tr_k_nom"], f_hd11)
+    ws.write(4, 7, t["tr_k_new"], f_hd11)
+    esc = lambda v: v.replace("~", "~~").replace("*", "~*").replace("?", "~?").replace('"', '""')
+    noml = [(t["xl_general"], None)] + [(disp, k) for k, disp in noms]
+    for i, (disp, k) in enumerate(noml):
+        if k is None:
+            val = sum(1 for x in rows if not x.get("nk"))
+            fml = f'=COUNTIF({ca("B")},"{esc(disp)}")'
+        else:
+            val = sum(1 for x in rows if k in (x.get("nk") or []))
+            e = esc(disp)
+            fml = (f'=COUNTIF({ca("B")},"{e}")+COUNTIF({ca("B")},"{e}; *")+COUNTIF({ca("B")},"*; {e}")'
+                   f'+COUNTIF({ca("B")},"*; {e}; *")')
+        ws.write(5 + i, 6, disp, f_lab)
+        ws.write_formula(5 + i, 7, fml, f_cnt, val)
+    # учасники
+    users = []
+    for x in rows:
+        if x["user"] not in users:
+            users.append(x["user"])
+    r1 = 5 + len(noml) + 1
+    ws.write(r1, 6, t["tr_k_user"], f_hd11)
+    ws.write(r1, 7, t["tr_k_new"], f_hd11)
+    ws.write(r1, 8, t["tr_k_tr"], f_hd11)
+    for i, u in enumerate(sorted(users, key=lambda v: (-sum(1 for x in rows if x["user"] == v), v))):
+        a_ = sum(1 for x in rows if x["user"] == u)
+        b_ = sum(1 for x in mark_rows if x["user"] == u)
+        ws.write(r1 + 1 + i, 6, u, f_lab)
+        ws.write_formula(r1 + 1 + i, 7, f'=COUNTIF({ca("Q")},"{esc(u)}")', f_cnt, a_)
+        ws.write_formula(r1 + 1 + i, 8, f'=COUNTIFS({ca("Q")},"{esc(u)}",{ca("L")},"<>")', f_cnt, b_)
+    end = max(5 + len(left), r0 + 1 + len(langs), r1 + 1 + len(users)) + 2
+    ws.merge_range(end, 0, end, 9, t["tr_k_how"], f_noteh)
+    ws.set_row(end, 25)
+    when_ = max((x["data"].get("collected") or "" for x in rows), default="")[:10]
+    for i, key in enumerate(("tr_n1", "tr_n2", "tr_n3", "tr_n4", "tr_n5")):
+        ws.merge_range(end + 1 + i, 0, end + 1 + i, 9, t[key].format(d=when_) if key == "tr_n1" else t[key], f_note)
+        ws.set_row(end + 1 + i, 30 if key != "tr_n4" else 44)
+    ws.freeze_panes(3, 0)
+    wb.close()
+    return bio.getvalue()
+
+@app.route("/export/<cid>/translations.xlsx")
+@admin_required
+def export_translations_xlsx(cid):
+    """XLSX про переклади нових статей: en/ru-версії, розміри, підтверджені переклади, статистика (лише адмін)."""
+    contest = next((c for c in get_contests() if c["id"] == cid), None)
+    if not contest:
+        return "Not found", 404
+    t = T[lang()]
+
+    def page(msg, code):
+        back = url_for("index", view="analysis", contest=cid)
+        return Response(f'<!doctype html><meta charset="utf-8"><title>XLSX</title>'
+                        f'<p style="font:16px sans-serif;margin:24px">{_esc(msg)}</p>'
+                        f'<p style="font:16px sans-serif;margin:24px"><a href="{_esc(back)}">{_esc(t["xlsx_back"])}</a></p>',
+                        status=code, mimetype="text/html")
+    arts, noms_ = xl_collect(cid, contest, t)
+    created = [a for a in arts if a["created"] and a["url"].startswith(f"https://{TR_HOST}/")]
+    stored = get_trans(cid)
+    noms = noms_
+    rows = [{"user": a["user"], "title": a["title"], "data": stored[(a["user"], a["title"])],
+             "nom": a["nom_txt"], "nk": a["nk"]} for a in created if (a["user"], a["title"]) in stored]
+    if not rows:
+        return page(t["tr_nodata"], 409)
+    try:
+        data = build_translations_xlsx(contest, rows, len(created), t, noms)
+    except ImportError:
+        return page(t["xlsx_missing"], 501)
+    safe = re.sub(r"[^A-Za-z0-9_\-]", "", re.sub(r"\s+", "_", contest["name"])) or "contest"
+    return Response(data, mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f"attachment; filename=\"{safe}_translations.xlsx\"; "
+                             f"filename*=UTF-8''{quote(contest['name'] + '_translations.xlsx')}"})
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000)
