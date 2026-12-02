@@ -886,6 +886,113 @@ class TestXlsxExport:
         assert len(ws["A2"].value) <= 32000
 
 
+class TestCopyvios:
+    """Перевірка статті на копівіо через Copyvios: збереження, права, розбір відповіді, інтерфейс."""
+
+    @staticmethod
+    def _fake(conf=0.31, url="https://example.org/src", violation="none"):
+        return lambda host, title: {"confidence": conf, "url": url, "violation": violation}
+
+    def test_check_stores_and_state_returns(self, admin, monkeypatch):
+        c = make_contest(admin)
+        monkeypatch.setattr(wr, "copyvios_fetch", self._fake(0.8, "https://x.org/a", "suspected"))
+        r = admin.post("/api/copyvio", json={"contest": c["id"], "participant": "Учасник1",
+                                            "article": "Стаття А", "host": "uk.wikipedia.org"})
+        assert r.status_code == 200 and r.get_json()["result"]["confidence"] == 0.8
+        st = admin.get(f"/api/state/{c['id']}").get_json()
+        cv = st["copyvio"]["Учасник1||Стаття А"]
+        assert cv["confidence"] == 0.8 and cv["url"] == "https://x.org/a" and cv["violation"] == "suspected"
+        assert cv["by"] and cv["checked"]
+        # повторна перевірка перезаписує результат
+        monkeypatch.setattr(wr, "copyvios_fetch", self._fake(0.1))
+        admin.post("/api/copyvio", json={"contest": c["id"], "participant": "Учасник1",
+                                         "article": "Стаття А", "host": "uk.wikipedia.org"})
+        assert admin.get(f"/api/state/{c['id']}").get_json()["copyvio"]["Учасник1||Стаття А"]["confidence"] == 0.1
+
+    def test_embedded_in_page_and_tab_replaces_preview(self, admin, monkeypatch):
+        c = make_contest(admin)
+        monkeypatch.setattr(wr, "copyvios_fetch", self._fake(0.5))
+        admin.post("/api/copyvio", json={"contest": c["id"], "participant": "Учасник2",
+                                         "article": "Т", "host": "uk.wikipedia.org"})
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert '"Учасник2||Т"' in html
+        assert "['copyvio',T.tab_cv,T.tip_tab_cv]" in html and "['preview'," not in html
+
+    def test_jury_with_access_can_check_others_cannot(self, admin, monkeypatch):
+        c = make_contest(admin)
+        make_jury(admin)
+        monkeypatch.setattr(wr, "copyvios_fetch", self._fake())
+        body = {"contest": c["id"], "participant": "Учасник1", "article": "Ст", "host": "uk.wikipedia.org"}
+        login_as(admin, "jury1", "jurypass")
+        assert admin.post("/api/copyvio", json=body).status_code == 403   # не додано до конкурсу
+        login_as(admin, "admin", "admin")
+        add_jury_to_contest(admin, c, "jury1")
+        login_as(admin, "jury1", "jurypass")
+        assert admin.post("/api/copyvio", json=body).status_code == 200
+        admin.get("/logout")
+        assert admin.post("/api/copyvio", json=body).status_code in (302, 401, 403)
+
+    def test_rejects_unknown_participant_or_empty_article(self, admin, monkeypatch):
+        c = make_contest(admin)
+        monkeypatch.setattr(wr, "copyvios_fetch", self._fake())
+        assert admin.post("/api/copyvio", json={"contest": c["id"], "participant": "Хтось",
+                                               "article": "Ст", "host": "uk.wikipedia.org"}).status_code == 400
+        assert admin.post("/api/copyvio", json={"contest": c["id"], "participant": "Учасник1",
+                                               "article": " ", "host": "uk.wikipedia.org"}).status_code == 400
+
+    def test_failure_returns_error_and_stores_nothing(self, admin, monkeypatch):
+        c = make_contest(admin)
+        def boom(host, title):
+            raise RuntimeError("Copyvios недоступний")
+        monkeypatch.setattr(wr, "copyvios_fetch", boom)
+        r = admin.post("/api/copyvio", json={"contest": c["id"], "participant": "Учасник1",
+                                            "article": "Ст", "host": "uk.wikipedia.org"})
+        assert r.status_code == 502 and "недоступний" in r.get_json()["error"]
+        assert admin.get(f"/api/state/{c['id']}").get_json()["copyvio"] == {}
+
+    def test_fetch_builds_request_and_parses(self, monkeypatch):
+        seen = {}
+        class Resp:
+            def __init__(self, body): self.body = body
+            def read(self): return self.body
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def fake_open(req, timeout=None):
+            seen["url"], seen["ua"], seen["timeout"] = req.full_url, req.get_header("User-agent"), timeout
+            return Resp(json.dumps({"status": "ok", "best": {"url": "https://s.org/1", "confidence": 0.3055,
+                                                            "violation": "none"}}).encode("utf-8"))
+        monkeypatch.setattr(wr.urllib.request, "urlopen", fake_open)
+        res = wr.copyvios_fetch("uk.wikipedia.org", "Сальо Людвиг Ількович")
+        assert res == {"confidence": 0.3055, "url": "https://s.org/1", "violation": "none"}
+        u = wr.urllib.parse.urlparse(seen["url"]); q = wr.urllib.parse.parse_qs(u.query)
+        assert u.netloc == "copyvios.toolforge.org" and u.path == "/api.json"
+        assert q["lang"] == ["uk"] and q["project"] == ["wikipedia"] and q["action"] == ["search"]
+        assert q["title"] == ["Сальо Людвиг Ількович"] and q["use_engine"] == ["1"] and q["use_links"] == ["1"]
+        assert "wikirank" in seen["ua"] and seen["timeout"] >= 60
+
+    def test_fetch_no_match_and_errors(self, monkeypatch):
+        class Resp:
+            def __init__(self, d): self.d = d
+            def read(self): return json.dumps(self.d).encode("utf-8")
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        monkeypatch.setattr(wr.urllib.request, "urlopen", lambda req, timeout=None: Resp({"status": "ok", "best": None}))
+        assert wr.copyvios_fetch("uk.wikipedia.org", "Х") == {"confidence": 0.0, "url": "", "violation": "none"}
+        monkeypatch.setattr(wr.urllib.request, "urlopen",
+                            lambda req, timeout=None: Resp({"status": "error", "error": {"code": "x", "info": "Page not found"}}))
+        with pytest.raises(RuntimeError, match="Page not found"):
+            wr.copyvios_fetch("uk.wikipedia.org", "Х")
+        with pytest.raises(ValueError):
+            wr.copyvios_fetch("evil.example.com", "Х")            # лише проєкти Вікімедіа
+
+    def test_i18n_keys_in_all_languages(self):
+        for l in ("uk", "en", "pl"):
+            for k in ("tab_cv", "tip_tab_cv", "cv_check", "cv_recheck", "cv_show", "cv_none", "cv_run", "cv_err",
+                      "cv_best", "cv_checked", "cv_pct", "cv_open", "cv_lvl_none", "cv_lvl_possible",
+                      "cv_lvl_suspected", "cv_hint", "tip_cv_chip"):
+                assert wr.T[l].get(k), (l, k)
+
+
 class TestSpecialNominations:
     def test_nomination_settings_saved(self, admin):
         c = make_contest(admin)
