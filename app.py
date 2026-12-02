@@ -87,6 +87,9 @@ CREATE TABLE IF NOT EXISTS contest_jury(
   contest_id TEXT, login TEXT, PRIMARY KEY(contest_id, login));
 CREATE TABLE IF NOT EXISTS patrol_results(
   contest_id TEXT PRIMARY KEY, data TEXT, updated INTEGER);
+CREATE TABLE IF NOT EXISTS article_copyvio(
+  contest_id TEXT, participant TEXT, article TEXT, confidence REAL, url TEXT, violation TEXT,
+  checked TEXT, by_name TEXT, PRIMARY KEY(contest_id, participant, article));
 """
 
 # раніше мінімальний внесок учасника був зашитий (1000 Б) для всіх конкурсів;
@@ -764,6 +767,39 @@ _XLSX = {
     xl_r_manual="Niezaliczony"),
 }
 for _l, _d in _XLSX.items():
+    T[_l].update(_d)
+
+# ── Перевірка на копівіо (Copyvios) ──────────────────────────
+_CVIO = {
+ 'uk': dict(
+    tab_cv="Копівіо", tip_tab_cv="Перевірка статті на копіювання з інших сайтів (Copyvios)",
+    cv_check="Перевірити на копівіо", cv_recheck="Перевірити знову", cv_show="Показати порівняння",
+    cv_none="Ще не перевірено", cv_run="Перевіряю… це може тривати до пів хвилини",
+    cv_err="Не вдалося перевірити", cv_best="Найближче джерело", cv_checked="Перевірено",
+    cv_pct="Копівіо", cv_open="Відкрити в Copyvios ↗",
+    cv_lvl_none="збігів не знайдено", cv_lvl_possible="можливе копіювання", cv_lvl_suspected="підозра на копіювання",
+    cv_hint="Результат зберігається. Повторна перевірка потрібна лише якщо статтю змінили. Якщо Copyvios не показується у вікні, відкрийте його в новій вкладці.",
+    tip_cv_chip="Схожість із найближчим знайденим джерелом (Copyvios)"),
+ 'en': dict(
+    tab_cv="Copyvio", tip_tab_cv="Check the article for copying from other sites (Copyvios)",
+    cv_check="Check for copyvio", cv_recheck="Check again", cv_show="Show comparison",
+    cv_none="Not checked yet", cv_run="Checking… this may take up to half a minute",
+    cv_err="Could not check", cv_best="Closest source", cv_checked="Checked",
+    cv_pct="Copyvio", cv_open="Open in Copyvios ↗",
+    cv_lvl_none="no matches found", cv_lvl_possible="possible copying", cv_lvl_suspected="suspected copying",
+    cv_hint="The result is saved. Re-check only if the article was changed. If Copyvios does not show in the frame, open it in a new tab.",
+    tip_cv_chip="Similarity to the closest source found (Copyvios)"),
+ 'pl': dict(
+    tab_cv="Copyvio", tip_tab_cv="Sprawdzenie artykułu pod kątem kopiowania z innych stron (Copyvios)",
+    cv_check="Sprawdź pod kątem copyvio", cv_recheck="Sprawdź ponownie", cv_show="Pokaż porównanie",
+    cv_none="Jeszcze nie sprawdzono", cv_run="Sprawdzam… może to potrwać do pół minuty",
+    cv_err="Nie udało się sprawdzić", cv_best="Najbliższe źródło", cv_checked="Sprawdzono",
+    cv_pct="Copyvio", cv_open="Otwórz w Copyvios ↗",
+    cv_lvl_none="nie znaleziono dopasowań", cv_lvl_possible="możliwe kopiowanie", cv_lvl_suspected="podejrzenie kopiowania",
+    cv_hint="Wynik jest zapisywany. Sprawdzaj ponownie tylko po zmianie artykułu. Jeśli Copyvios nie wyświetla się w oknie, otwórz go w nowej karcie.",
+    tip_cv_chip="Podobieństwo do najbliższego znalezionego źródła (Copyvios)"),
+}
+for _l, _d in _CVIO.items():
     T[_l].update(_d)
 
 import re as _re
@@ -1544,21 +1580,22 @@ async function runCheck(){
 async function saveScore(user,article,val){
  await fetch('/api/score',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({contest:CID,participant:user,article,value:val===''?null:Number(val)})});
- const r=await fetch('/api/state/'+CID);ASSESS=(await r.json()).assess;render();
+ const r=await fetch('/api/state/'+CID);applyState(await r.json());render();
 }
 async function saveComment(user,article){
  const inp=document.getElementById('cm_'+idFor(user+'||'+article));
  const text=inp.value.trim();if(!text)return;
  await fetch('/api/comment',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({contest:CID,participant:user,article,text})});
- const r=await fetch('/api/state/'+CID);ASSESS=(await r.json()).assess;render();
+ const r=await fetch('/api/state/'+CID);applyState(await r.json());render();
 }
 let ARTOPEN=null;
 let ART_FILTER='all'; // 'all' | 'created' | 'expanded'
 let REV_FILTER='all'; // 'all' | 'todo' | 'done' | 'mine'
 let CUR_LIST=[];      // поточний відфільтрований список статей відкритого учасника
 let SCROLL_RESET=false;
-let MTAB='article';   // 'preview' | 'article' | 'history'
+let MTAB='article';   // 'article' | 'history' | 'copyvio'
+let COPYVIO={{cvjson|safe}};const CV_RUN=new Set(),CV_FRAME=new Set(),CV_ERR={};
 const JURY_LIST={{juryjson|safe}};
 const SCOPE={{((contest.review_scope or 'all') if contest else 'all')|tojson}};
 const MIN_BYTES={{((contest.min_bytes or 0) if contest else 0)|int}}; // мінімальний внесок учасника (налаштування конкурсу; 0 = вимкнено)
@@ -1723,7 +1760,8 @@ function slot(user,title){const a=ASSESS[user]&&ASSESS[user][title];return a||{s
 function isReviewed(user,title){return legacyDone(user)||(slot(user,title).reviewed||[]).indexOf(JURY_LOGIN)>=0}
 function isMine(user,title){return (slot(user,title).assigned||[]).indexOf(JURY_LOGIN)>=0}
 function juryName(login){const j=JURY_LIST.find(x=>x.login===login);return j?j.name:login}
-async function reloadState(){const r=await fetch('/api/state/'+CID);ASSESS=(await r.json()).assess}
+function applyState(d){ASSESS=d.assess;if(d.copyvio)COPYVIO=d.copyvio}
+async function reloadState(){const r=await fetch('/api/state/'+CID);applyState(await r.json())}
 async function setReviewed(user,title,val){
  await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({contest:CID,participant:user,article:title,reviewed:!!val})});
@@ -1982,6 +2020,34 @@ async function saveCommentM(){
  await reloadState();render();
 }
 function setTab(k){MTAB=k;renderModal()}
+function cvLevel(c){return c>=0.75?'s':(c>=0.4?'p':'n')}
+function cvChip(user,title,big){
+ const c=COPYVIO[user+'||'+title];if(!c)return '';
+ const lv=cvLevel(c.confidence),pct=Math.round(c.confidence*100);
+ const st=lv==='n'?'background:var(--cdx-ok-subtle);color:var(--cdx-ok-text)':(lv==='p'?'background:var(--cdx-warn-subtle);color:var(--cdx-warn)':'background:var(--cdx-destr-subtle);color:var(--cdx-destr-text)');
+ const ic=lv==='n'?'✓ ':(lv==='p'?'⚠ ':'✖ ');
+ return '<span class="chip" style="'+(big?'':'font-size:12px;')+st+'" title="'+esc(T.tip_cv_chip+' — '+T['cv_lvl_'+(lv==='n'?'none':(lv==='p'?'possible':'suspected'))])+'">'+ic+T.cv_pct+' '+pct+'%</span>';
+}
+function cvUrl(m){
+ const h=/^([a-z][a-z0-9-]*)\\.(wikipedia|wikisource|wikibooks|wikiquote|wikinews|wikiversity|wikivoyage|wiktionary)\\.org$/.exec(m.host||'');
+ if(!h)return null;
+ return 'https://copyvios.toolforge.org/?lang='+h[1]+'&project='+h[2]+'&title='+encodeURIComponent(m.title.replace(/ /g,'_'))+'&oldid=&action=search&use_engine=1&use_links=1';
+}
+async function runCopyvio(){
+ if(!MODAL)return;
+ const m=MODAL,key=m.user+'||'+m.title;
+ if(CV_RUN.has(key))return;
+ CV_RUN.add(key);delete CV_ERR[key];renderModal();
+ try{
+  const r=await fetch('/api/copyvio',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({contest:CID,participant:m.user,article:m.title,host:m.host})});
+  const d=await r.json();
+  if(!r.ok||d.error)CV_ERR[key]=d.error||('HTTP '+r.status);
+  else{COPYVIO[key]=d.result;CV_FRAME.add(key)}
+ }catch(e){CV_ERR[key]=String(e.message||e)}
+ CV_RUN.delete(key);renderModal();render();
+}
+function showCvFrame(){if(!MODAL)return;CV_FRAME.add(MODAL.user+'||'+MODAL.title);renderModal()}
 async function openItem(it){
  MODAL={user:it.user,title:it.title,origin:it.origin,host:it.host,api:it.api,label:it.label,bytes:it.bytes,created:it.created};
  renderModal();
@@ -2043,18 +2109,28 @@ document.addEventListener('keydown',e=>{if(e.key!=='Tab'||!MODAL)return;
 function leftHtml(ex){
  const m=MODAL;
  let h='<div class="md-tabs">';
- [['article',T.tab_article,T.tip_tab_article],['history',T.tab_history,T.tip_tab_history],['preview',T.tab_preview,T.tip_tab_preview]].forEach(x=>{
+ [['article',T.tab_article,T.tip_tab_article],['history',T.tab_history,T.tip_tab_history],['copyvio',T.tab_cv,T.tip_tab_cv]].forEach(x=>{
   h+='<button data-tab="'+x[0]+'" title="'+esc(x[2])+'" class="'+(MTAB===x[0]?'on':'')+'">'+esc(x[1])+'</button>'});
  h+='<a class="hint" style="margin-left:auto" target="_blank" rel="noopener" title="'+esc(T.iframe_hint)+'" href="'+esc(articleLink(m.origin,m.title))+'">'+T.open_new+'</a></div>';
- if(MTAB==='preview'){
-  h+='<div class="md-pane">';
-  if(!ex||ex.extract==null)h+='<div class="hint">'+T.loading+'</div>';
-  else if(ex.err)h+='<div class="hint">'+esc(ex.err)+'</div>';
+ if(MTAB==='copyvio'){
+  const key=m.user+'||'+m.title,c=COPYVIO[key],run=CV_RUN.has(key),url=cvUrl(m);
+  h+='<div class="md-pane" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">';
+  h+='<div role="status" aria-live="polite">';
+  if(run)h+='<div class="hint">'+esc(T.cv_run)+'</div>';
+  else if(CV_ERR[key])h+='<div style="color:var(--cdx-destr-text)"><b>'+esc(T.cv_err)+'</b>: '+esc(CV_ERR[key])+'</div>';
+  else if(!c)h+='<div class="hint">'+esc(T.cv_none)+'</div>';
   else{
-   if(ex.thumb)h+='<img src="'+esc(ex.thumb)+'" alt="" style="max-width:100%;border-radius:2px;margin-bottom:10px;display:block">';
-   h+='<h2 style="margin:0 0 8px">'+esc(m.title)+'</h2>';
-   h+='<div style="font-size:14px;line-height:1.55;white-space:pre-wrap">'+esc(ex.extract||'')+'</div>';
+   const lv=cvLevel(c.confidence);
+   h+='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+cvChip(m.user,m.title,true)+'<span class="hint">'+esc(T['cv_lvl_'+(lv==='n'?'none':(lv==='p'?'possible':'suspected'))])+'</span></div>';
+   if(c.url)h+='<div class="hint" style="margin-top:4px;word-break:break-all">'+esc(T.cv_best)+': <a class="wl" target="_blank" rel="noopener" href="'+esc(c.url)+'">'+esc(c.url)+'</a></div>';
+   h+='<div class="hint">'+esc(T.cv_checked)+': '+esc(c.checked||'')+(c.by?' · '+esc(c.by):'')+'</div>';
   }
+  h+='</div><div style="display:flex;gap:8px;flex-wrap:wrap">';
+  h+='<button class="btn-p" '+(run?'disabled ':'')+'onclick="runCopyvio()">'+esc(c?T.cv_recheck:T.cv_check)+'</button>';
+  if(c&&!CV_FRAME.has(key)&&url)h+='<button class="btn-s" onclick="showCvFrame()">'+esc(T.cv_show)+'</button>';
+  if(url)h+='<a class="btn-s" style="text-decoration:none;padding:8px 14px" target="_blank" rel="noopener" href="'+esc(url)+'">'+esc(T.cv_open)+'</a>';
+  h+='</div><div class="hint">'+esc(T.cv_hint)+'</div>';
+  if(c&&CV_FRAME.has(key)&&url)h+='<iframe class="md-frame" style="flex:1;min-height:320px" src="'+esc(url)+'" title="Copyvios: '+esc(m.title)+'" sandbox="allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"></iframe>';
   h+='</div>';
  }else if(MTAB==='history'){
   const hs=HIST_CACHE[m.host+'::'+m.title];
@@ -2099,6 +2175,7 @@ function rightHtml(){
  h+='<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">';
  h+='<span class="chip" style="background:'+(m.created?'var(--cdx-ok-subtle)':'var(--acc-soft)')+';color:'+(m.created?'var(--cdx-ok-text)':'var(--acc)')+'">'+(m.created?T.created:T.expanded)+'</span>';
  h+='<span class="chip '+(rev?'st-ok':'st-todo')+'"'+(rev&&!legacyDone(m.user)?' style="cursor:pointer" title="'+esc(T.tip_unrev)+'" role="button" tabindex="0" onkeydown="kbd(event,toggleReviewed)" onclick="toggleReviewed()"':' title="'+esc(T.tip_status)+'"')+'>'+(rev?'✓ '+T.reviewed:'● '+T.unreviewed)+'</span>';
+ h+=cvChip(m.user,m.title,true);
  h+='<span class="hint mono">'+esc(m.label)+' · +'+fmtN(m.bytes)+(LANG==='uk'?' Б':' B')+'</span></div>';
  h+='<div class="hint">'+esc(m.user)+'</div>';
  if((ad.assigned||[]).length)h+='<div class="hint" style="margin-top:4px">'+T.assigned_to+': '+ad.assigned.map(l=>esc(juryName(l))).join(', ')+'</div>';
@@ -2147,7 +2224,8 @@ function renderModal(){
  const ex=EXTRACT_CACHE[key];
  // ліва частина перебудовується лише при зміні статті/вкладки — щоб iframe не перезавантажувався
  const left=document.getElementById('mdLeft');
- const lk=key+'|'+MTAB+'|'+(MTAB==='preview'?(ex&&ex.extract!=null?'1':'0'):(MTAB==='article'?'':(HIST_CACHE[key]?'1':'0')));
+ const uk2=MODAL.user+'||'+MODAL.title;
+ const lk=key+'|'+MTAB+'|'+(MTAB==='copyvio'?[COPYVIO[uk2]?COPYVIO[uk2].checked:'',CV_RUN.has(uk2)?1:0,CV_FRAME.has(uk2)?1:0,CV_ERR[uk2]||''].join(','):(MTAB==='article'?'':(HIST_CACHE[key]?'1':'0')));
  if(left.dataset.k!==lk){
   left.dataset.k=lk;left.innerHTML=leftHtml(ex);
   left.querySelectorAll('[data-tab]').forEach(b=>{b.onclick=()=>setTab(b.dataset.tab)});
@@ -2347,6 +2425,7 @@ function render(){
       if(CONTEST.opt_images&&it.images!=null)h+='<span class="chip" style="font-size:12px" title="'+esc(T.tip_chip_images)+'">'+T.chip_images+' +'+it.images+'</span>';
       if(it.st)h+='<span class="chip" style="font-size:12px;background:var(--cdx-warn-subtle);color:var(--cdx-warn)">'+(it.st==='featured'?T.status_featured:(it.st==='list'?T.status_list:T.status_good))+'</span>';
       (it.noms||[]).forEach(n=>{h+='<span class="chip" title="'+esc(T.nom_chip)+'">★ '+esc(n)+'</span>'});
+      h+=cvChip(row.user,it.title,false);
       if(ad.excluded)h+='<span class="chip" style="background:var(--cdx-warn-subtle);color:var(--cdx-warn)" title="'+esc(ad.excluded.reason)+'">'+esc(T.excl_badge)+'</span>';
       if(mine)h+='<span class="chip tag-a" style="font-size:12px">'+T.mine+'</span>';
       if(avg!=null)h+='<span class="chip" style="font-size:12px;background:var(--cdx-warn-subtle);color:var(--cdx-warn)">★ '+avg.toFixed(1)+'</span>';
@@ -2937,6 +3016,7 @@ def index():
         rjson=json.dumps(results, ensure_ascii=False) if results else "null",
         pjson=(patrol_json(contest["id"]) if (contest and me.role == "admin") else "null"),
         ajson=json.dumps(assess, ensure_ascii=False),
+        cvjson=json.dumps(get_copyvio(contest["id"]) if contest else {}, ensure_ascii=False),
         juryjson=json.dumps([{"login": u.login, "name": u.name, "role": u.role,
                               "inc": u.login in ((contest.jury or []) if contest else [])} for u in users
                              if me.role == "admin" or u.login == me.login],
@@ -3352,7 +3432,8 @@ def api_state(cid):
     if not contest_access(cid):
         return jsonify(error="forbidden"), 403
     return jsonify(assess=get_assess(cid, None if session["user"]["role"] == "admin"
-                                     else session["user"]["login"]))
+                                     else session["user"]["login"]),
+                   copyvio=get_copyvio(cid))
 
 # ── Експорт CSV ──────────────────────────────────────────────
 @app.route("/export/<cid>.csv")
@@ -3526,6 +3607,65 @@ def export_scores(cid):
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename=\"{safe}_scores.csv\"; "
                              f"filename*=UTF-8''{quote(contest['name'] + '_scores.csv')}"})
+
+# ── Перевірка на копівіо (Copyvios) ──────────────────────────
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CV_API = "https://copyvios.toolforge.org/api.json"
+CV_UA = "wikirank-jury/1.0 (https://wikirank.toolforge.org; Wikimedia contest jury tool)"
+_CV_HOST = re.compile(r"^([a-z][a-z0-9\-]*)\.(wikipedia|wikisource|wikibooks|wikiquote|wikinews|"
+                      r"wikiversity|wikivoyage|wiktionary)\.org$")
+_CV_LOCK = threading.Lock()  # Copyvios обробляє запити по черзі: паралельні лише сповільнюють
+
+def get_copyvio(cid):
+    """Збережені результати перевірки: {"учасник||стаття": {confidence, url, violation, checked, by}}."""
+    return {f"{r['participant']}||{r['article']}": {"confidence": r["confidence"], "url": r["url"],
+                                                    "violation": r["violation"], "checked": r["checked"],
+                                                    "by": r["by_name"]}
+            for r in db().execute("SELECT * FROM article_copyvio WHERE contest_id=?", (cid,))}
+
+def copyvios_fetch(host, title):
+    """Повна перевірка сторінки через API Copyvios (пошукова система + посилання зі статті)."""
+    m = _CV_HOST.match(host or "")
+    if not m:
+        raise ValueError("unsupported project")
+    q = urllib.parse.urlencode({"version": "1", "action": "search", "project": m.group(2), "lang": m.group(1),
+                                "title": title, "use_engine": "1", "use_links": "1", "detail": "0"})
+    req = urllib.request.Request(f"{CV_API}?{q}", headers={"User-Agent": CV_UA})
+    with urllib.request.urlopen(req, timeout=150) as resp:
+        d = json.loads(resp.read().decode("utf-8"))
+    if d.get("status") != "ok":
+        raise RuntimeError(((d.get("error") or {}).get("info")) or "Copyvios error")
+    best = d.get("best") or {}
+    return {"confidence": float(best.get("confidence") or 0.0), "url": best.get("url") or "",
+            "violation": best.get("violation") or "none"}
+
+@app.route("/api/copyvio", methods=["POST"])
+@login_required
+def api_copyvio():
+    """Перевірка однієї статті на копівіо за кнопкою; результат зберігається в базі."""
+    d = request.get_json() or {}
+    cid, participant, article = d.get("contest"), d.get("participant"), (d.get("article") or "").strip()
+    if not cid or not contest_access(cid):
+        return jsonify(error="forbidden"), 403
+    contest = next((c for c in get_contests() if c["id"] == cid), None)
+    if not contest or participant not in contest["participants"] or not article:
+        return jsonify(error="bad request"), 400
+    try:
+        with _CV_LOCK:
+            res = copyvios_fetch(d.get("host"), article)
+    except Exception as e:  # мережа, ліміти Copyvios, невідомий проєкт
+        return jsonify(error=str(e)[:300]), 502
+    res["checked"] = time.strftime("%Y-%m-%d %H:%M")
+    res["by"] = session["user"]["name"]
+    db().execute("INSERT OR REPLACE INTO article_copyvio VALUES(?,?,?,?,?,?,?,?)",
+                 (cid, participant, article, res["confidence"], res["url"], res["violation"],
+                  res["checked"], res["by"]))
+    db().commit()
+    return jsonify(ok=True, result=res)
 
 # ── Експорт XLSX: таблиця результатів кампанії ───────────────
 _XL_BAD = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
