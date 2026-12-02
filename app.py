@@ -90,6 +90,9 @@ CREATE TABLE IF NOT EXISTS patrol_results(
 CREATE TABLE IF NOT EXISTS article_copyvio(
   contest_id TEXT, participant TEXT, article TEXT, confidence REAL, url TEXT, violation TEXT,
   checked TEXT, by_name TEXT, PRIMARY KEY(contest_id, participant, article));
+CREATE TABLE IF NOT EXISTS article_aisigns(
+  contest_id TEXT, participant TEXT, article TEXT, level TEXT, data TEXT, checked TEXT, by_name TEXT,
+  PRIMARY KEY(contest_id, participant, article));
 """
 
 # раніше мінімальний внесок учасника був зашитий (1000 Б) для всіх конкурсів;
@@ -800,6 +803,93 @@ _CVIO = {
     tip_cv_chip="Podobieństwo do najbliższego znalezionego źródła (Copyvios)"),
 }
 for _l, _d in _CVIO.items():
+    T[_l].update(_d)
+
+# ── Ознаки ШІ-тексту та перевірка джерел ─────────────────────
+_AIS = {
+ 'uk': dict(
+    tab_ai="Ознаки ШІ", tip_tab_ai="Пошук слідів чат-бота у вікітексті та перевірка джерел",
+    ai_check="Перевірити ознаки", ai_recheck="Перевірити знову", ai_none="Ще не перевірено",
+    ai_run="Перевіряю текст і посилання… це може тривати до хвилини", ai_err="Не вдалося перевірити",
+    ai_lvl_none="Чітких ознак не знайдено", ai_lvl_check="Є підказки: варто переглянути вручну",
+    ai_lvl_signs="Є чіткі ознаки: перевірте статтю уважно",
+    ai_scope_added="Перевірено лише текст, доданий після початку конкурсу",
+    ai_scope_full="Перевірено весь текст статті",
+    ai_checked="Перевірено", ai_strong="сильна ознака", ai_weak="слабка ознака",
+    ai_c_utm="Параметри відстеження чат-ботів у посиланнях", ai_c_refmark="Службові позначки посилань чат-бота",
+    ai_c_placeholder="Незаповнені шаблонні фрагменти", ai_c_fence="Блоки коду Markdown",
+    ai_c_speech="Фрази, звернені до користувача чат-бота", ai_c_md_h="Markdown-заголовки (##)",
+    ai_c_md_b="Жирний шрифт у стилі Markdown (**)", ai_c_hr="Горизонтальні лінії Markdown (---)",
+    ai_links="Перевірено посилань", ai_dead="Посилання, що не відкриваються",
+    ai_unsure="не вдалося визначити (сайт не відповів або блокує перевірку)",
+    ai_ids="Некоректні ISBN / DOI", ai_trunc="Перевірено лише перші {n} посилань",
+    ai_disclaimer="Це підказки, а не доказ. Автоматичні детектори ШІ ненадійні, тому тут шукаються лише чіткі сліди чат-бота та проблеми з джерелами. Рішення приймає журі.",
+    tip_ai_chip="Ознаки ШІ-тексту або проблем із джерелами", ai_chip_signs="Ознаки ШІ", ai_chip_check="Перевірити ШІ",
+ai_bulk='Перевірити всі на ШІ',
+    tip_ai_bulk='Послідовно перевірити всі ще не перевірені статті',
+    ai_bulk_stop='Зупинити',
+    ai_bulk_nolinks='без перевірки посилань (швидше)',
+    ai_bulk_run='Перевіряю',
+    ai_bulk_done='Перевірено',
+    ai_bulk_fail='помилок',
+    ai_nolinks_note='Посилання не перевірялись (швидкий режим). Натисніть «Перевірити знову», щоб перевірити й їх.',
+    excl_p4="Підозра на ШІ-текст"),
+ 'en': dict(
+    tab_ai="AI signs", tip_tab_ai="Look for chatbot traces in the wikitext and check the sources",
+    ai_check="Check for signs", ai_recheck="Check again", ai_none="Not checked yet",
+    ai_run="Checking the text and links… this may take up to a minute", ai_err="Could not check",
+    ai_lvl_none="No clear signs found", ai_lvl_check="Some hints: worth a manual look",
+    ai_lvl_signs="Clear signs found: review the article carefully",
+    ai_scope_added="Only the text added since the contest started was checked",
+    ai_scope_full="The whole article text was checked",
+    ai_checked="Checked", ai_strong="strong sign", ai_weak="weak sign",
+    ai_c_utm="Chatbot tracking parameters in links", ai_c_refmark="Chatbot citation markers",
+    ai_c_placeholder="Unfilled template placeholders", ai_c_fence="Markdown code blocks",
+    ai_c_speech="Phrases addressed to the chatbot user", ai_c_md_h="Markdown headings (##)",
+    ai_c_md_b="Markdown-style bold (**)", ai_c_hr="Markdown horizontal rules (---)",
+    ai_links="Links checked", ai_dead="Links that do not open",
+    ai_unsure="could not be determined (site did not answer or blocks the check)",
+    ai_ids="Invalid ISBN / DOI", ai_trunc="Only the first {n} links were checked",
+    ai_disclaimer="These are hints, not proof. Automatic AI detectors are unreliable, so this only looks for clear chatbot traces and source problems. The jury decides.",
+    tip_ai_chip="Signs of AI-written text or source problems", ai_chip_signs="AI signs", ai_chip_check="Check AI",
+ai_bulk='Check all for AI',
+    tip_ai_bulk='Check all articles that have not been checked yet, one after another',
+    ai_bulk_stop='Stop',
+    ai_bulk_nolinks='skip link checks (faster)',
+    ai_bulk_run='Checking',
+    ai_bulk_done='Checked',
+    ai_bulk_fail='errors',
+    ai_nolinks_note='Links were not checked (fast mode). Press “Check again” to check them too.',
+    excl_p4="Suspected AI-generated text"),
+ 'pl': dict(
+    tab_ai="Ślady AI", tip_tab_ai="Szukanie śladów chatbota w wikitekście i sprawdzenie źródeł",
+    ai_check="Sprawdź ślady", ai_recheck="Sprawdź ponownie", ai_none="Jeszcze nie sprawdzono",
+    ai_run="Sprawdzam tekst i linki… może to potrwać do minuty", ai_err="Nie udało się sprawdzić",
+    ai_lvl_none="Nie znaleziono wyraźnych śladów", ai_lvl_check="Są wskazówki: warto przejrzeć ręcznie",
+    ai_lvl_signs="Są wyraźne ślady: sprawdź artykuł uważnie",
+    ai_scope_added="Sprawdzono tylko tekst dodany od początku konkursu",
+    ai_scope_full="Sprawdzono cały tekst artykułu",
+    ai_checked="Sprawdzono", ai_strong="silny ślad", ai_weak="słaby ślad",
+    ai_c_utm="Parametry śledzące chatbotów w linkach", ai_c_refmark="Znaczniki przypisów chatbota",
+    ai_c_placeholder="Niewypełnione szablonowe fragmenty", ai_c_fence="Bloki kodu Markdown",
+    ai_c_speech="Zwroty do użytkownika chatbota", ai_c_md_h="Nagłówki Markdown (##)",
+    ai_c_md_b="Pogrubienie w stylu Markdown (**)", ai_c_hr="Linie poziome Markdown (---)",
+    ai_links="Sprawdzone linki", ai_dead="Linki, które się nie otwierają",
+    ai_unsure="nie udało się ustalić (strona nie odpowiedziała lub blokuje sprawdzenie)",
+    ai_ids="Nieprawidłowe ISBN / DOI", ai_trunc="Sprawdzono tylko pierwsze {n} linków",
+    ai_disclaimer="To wskazówki, a nie dowód. Automatyczne detektory AI są zawodne, więc szukamy tu tylko wyraźnych śladów chatbota i problemów ze źródłami. Decyduje jury.",
+    tip_ai_chip="Ślady tekstu AI lub problemy ze źródłami", ai_chip_signs="Ślady AI", ai_chip_check="Sprawdź AI",
+ai_bulk='Sprawdź wszystkie pod kątem AI',
+    tip_ai_bulk='Po kolei sprawdź wszystkie jeszcze niesprawdzone artykuły',
+    ai_bulk_stop='Zatrzymaj',
+    ai_bulk_nolinks='bez sprawdzania linków (szybciej)',
+    ai_bulk_run='Sprawdzam',
+    ai_bulk_done='Sprawdzono',
+    ai_bulk_fail='błędów',
+    ai_nolinks_note='Linków nie sprawdzano (tryb szybki). Naciśnij „Sprawdź ponownie”, aby sprawdzić także je.',
+    excl_p4="Podejrzenie tekstu AI"),
+}
+for _l, _d in _AIS.items():
     T[_l].update(_d)
 
 import re as _re
@@ -1594,8 +1684,9 @@ let ART_FILTER='all'; // 'all' | 'created' | 'expanded'
 let REV_FILTER='all'; // 'all' | 'todo' | 'done' | 'mine'
 let CUR_LIST=[];      // поточний відфільтрований список статей відкритого учасника
 let SCROLL_RESET=false;
-let MTAB='article';   // 'article' | 'history' | 'copyvio'
+let MTAB='article';   // 'article' | 'history' | 'copyvio' | 'ai'
 let COPYVIO={{cvjson|safe}};const CV_RUN=new Set(),CV_FRAME=new Set(),CV_ERR={};
+let AISIGNS={{aijson|safe}};const AI_RUN=new Set(),AI_ERR={};
 const JURY_LIST={{juryjson|safe}};
 const SCOPE={{((contest.review_scope or 'all') if contest else 'all')|tojson}};
 const MIN_BYTES={{((contest.min_bytes or 0) if contest else 0)|int}}; // мінімальний внесок учасника (налаштування конкурсу; 0 = вимкнено)
@@ -1760,7 +1851,7 @@ function slot(user,title){const a=ASSESS[user]&&ASSESS[user][title];return a||{s
 function isReviewed(user,title){return legacyDone(user)||(slot(user,title).reviewed||[]).indexOf(JURY_LOGIN)>=0}
 function isMine(user,title){return (slot(user,title).assigned||[]).indexOf(JURY_LOGIN)>=0}
 function juryName(login){const j=JURY_LIST.find(x=>x.login===login);return j?j.name:login}
-function applyState(d){ASSESS=d.assess;if(d.copyvio)COPYVIO=d.copyvio}
+function applyState(d){ASSESS=d.assess;if(d.copyvio)COPYVIO=d.copyvio;if(d.aisigns)AISIGNS=d.aisigns}
 async function reloadState(){const r=await fetch('/api/state/'+CID);applyState(await r.json())}
 async function setReviewed(user,title,val){
  await fetch('/api/review',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -2047,6 +2138,100 @@ async function runCopyvio(){
  }catch(e){CV_ERR[key]=String(e.message||e)}
  CV_RUN.delete(key);renderModal();render();
 }
+function aiChip(user,title,big){
+ const a=AISIGNS[user+'||'+title];if(!a||a.level==='none')return '';
+ const sg=a.level==='signs';
+ const st=sg?'background:var(--cdx-destr-subtle);color:var(--cdx-destr-text)':'background:var(--cdx-warn-subtle);color:var(--cdx-warn)';
+ return '<span class="chip" style="'+(big?'':'font-size:12px;')+st+'" title="'+esc(T.tip_ai_chip+' — '+(sg?T.ai_lvl_signs:T.ai_lvl_check))+'">'+(sg?'✖ ':'⚠ ')+(sg?T.ai_chip_signs:T.ai_chip_check)+'</span>';
+}
+async function runAi(){
+ if(!MODAL)return;
+ const m=MODAL,key=m.user+'||'+m.title;
+ if(AI_RUN.has(key))return;
+ AI_RUN.add(key);delete AI_ERR[key];renderModal();
+ try{
+  const r=await fetch('/api/aisigns',{method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({contest:CID,participant:m.user,article:m.title,host:m.host,created:!!m.created,links:true})});
+  const d=await r.json();
+  if(!r.ok||d.error)AI_ERR[key]=d.error||('HTTP '+r.status);
+  else AISIGNS[key]=d.result;
+ }catch(e){AI_ERR[key]=String(e.message||e)}
+ AI_RUN.delete(key);renderModal();render();
+}
+let AI_BULK={run:false,stop:false,done:0,total:0,fail:0};
+function aiBulkRender(){
+ const el=document.getElementById('aibulk');if(!el)return;
+ const b=AI_BULK;
+ el.innerHTML='<div style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap">'
+  +'<label class="hint" style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="ainolinks" '+(b.run?'disabled ':'')+'> '+esc(T.ai_bulk_nolinks)+'</label>'
+  +(b.run?'<button class="btn-s" onclick="AI_BULK.stop=true">'+esc(T.ai_bulk_stop)+'</button>'
+         :'<button class="btn-s" title="'+esc(T.tip_ai_bulk)+'" onclick="runAiBulk()">'+esc(T.ai_bulk)+'</button>')+'</div>'
+  +(b.total?'<div class="hint mono" role="status" aria-live="polite" style="margin-top:4px;text-align:right">'+(b.run?esc(T.ai_bulk_run):esc(T.ai_bulk_done))+': '+b.done+' / '+b.total+(b.fail?' · '+esc(T.ai_bulk_fail)+': '+b.fail:'')+'</div>':'');
+}
+async function runAiBulk(){
+ if(AI_BULK.run)return;
+ const noLinks=!!(document.getElementById('ainolinks')||{}).checked;
+ const todo=[];
+ CONTEST.participants.forEach(u=>{const r=RESULTS?RESULTS[u]:null;if(!r)return;
+  projects.forEach(p=>{const pp=r.perProject[p.host];
+   ((pp&&pp.list)||[]).filter(inScope).forEach(it=>{if(!AISIGNS[u+'||'+it.title])todo.push({user:u,title:it.title,host:p.host,created:!!it.created})})})});
+ AI_BULK={run:true,stop:false,done:0,total:todo.length,fail:0};
+ aiBulkRender();
+ let idx=0;
+ const worker=async()=>{
+  while(idx<todo.length&&!AI_BULK.stop){
+   const a=todo[idx++];
+   try{
+    const r=await fetch('/api/aisigns',{method:'POST',headers:{'Content-Type':'application/json'},
+     body:JSON.stringify({contest:CID,participant:a.user,article:a.title,host:a.host,created:a.created,links:!noLinks})});
+    const d=await r.json();
+    if(!r.ok||d.error)AI_BULK.fail++;else AISIGNS[a.user+'||'+a.title]=d.result;
+   }catch(e){AI_BULK.fail++}
+   AI_BULK.done++;
+   if(AI_BULK.done%5===0)aiBulkRender();
+  }
+ };
+ await Promise.all([worker(),worker()]);
+ AI_BULK.run=false;aiBulkRender();render();
+}
+function aiPane(m){
+ const key=m.user+'||'+m.title,a=AISIGNS[key],run=AI_RUN.has(key);
+ let h='<div class="md-pane" style="padding:12px 14px"><div role="status" aria-live="polite">';
+ if(run)h+='<div class="hint">'+esc(T.ai_run)+'</div>';
+ else if(AI_ERR[key])h+='<div style="color:var(--cdx-destr-text)"><b>'+esc(T.ai_err)+'</b>: '+esc(AI_ERR[key])+'</div>';
+ else if(!a)h+='<div class="hint">'+esc(T.ai_none)+'</div>';
+ else{
+  const lv=a.level==='signs'?T.ai_lvl_signs:(a.level==='check'?T.ai_lvl_check:T.ai_lvl_none);
+  const ok=a.level==='none';
+  h+='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+(ok?'<span class="chip" style="background:var(--cdx-ok-subtle);color:var(--cdx-ok-text)">✓ '+esc(lv)+'</span>':aiChip(m.user,m.title,true)+'<span>'+esc(lv)+'</span>')+'</div>';
+  h+='<div class="hint" style="margin-top:4px">'+esc(a.scope==='added'?T.ai_scope_added:T.ai_scope_full)+' · '+esc(T.ai_checked)+': '+esc(a.checked||'')+(a.by?' · '+esc(a.by):'')+'</div>';
+  if((a.findings||[]).length){
+   h+='<ul style="margin:10px 0 0;padding-left:20px">';
+   a.findings.forEach(f=>{
+    h+='<li style="margin-bottom:6px"><b>'+esc(T['ai_c_'+f.code]||f.code)+'</b> ×'+f.count+' <span class="hint">('+esc(f.severity==='strong'?T.ai_strong:T.ai_weak)+')</span>';
+    if((f.samples||[]).length)h+='<div class="mono" style="font-size:12px;word-break:break-all;color:var(--mut)">'+f.samples.map(esc).join(' · ')+'</div>';
+    h+='</li>'});
+   h+='</ul>';
+  }
+  const L=a.links||{};
+  if(L.skipped)h+='<div class="hint" style="margin-top:8px">'+esc(T.ai_nolinks_note)+'</div>';
+  h+='<div style="margin-top:10px"><b>'+esc(T.ai_links)+'</b>: '+(L.checked||0)+(L.unsure?' <span class="hint">· '+L.unsure+' '+esc(T.ai_unsure)+'</span>':'')+'</div>';
+  if(L.truncated)h+='<div class="hint">'+esc(T.ai_trunc.replace('{n}',L.checked||0))+'</div>';
+  if((L.dead||[]).length){
+   h+='<div style="margin-top:6px"><b>'+esc(T.ai_dead)+'</b> ('+L.dead.length+')</div><ul style="margin:4px 0 0;padding-left:20px">';
+   L.dead.forEach(x=>{h+='<li class="mono" style="font-size:12px;word-break:break-all"><a class="wl" target="_blank" rel="noopener" href="'+esc(x.url)+'">'+esc(x.url)+'</a> <span class="hint">'+esc(x.reason)+'</span></li>'});
+   h+='</ul>';
+  }
+  if((a.ids||[]).length){
+   h+='<div style="margin-top:6px"><b>'+esc(T.ai_ids)+'</b> ('+a.ids.length+')</div><ul style="margin:4px 0 0;padding-left:20px">';
+   a.ids.forEach(x=>{h+='<li class="mono" style="font-size:12px">'+esc(x.kind)+': '+esc(x.value)+'</li>'});
+   h+='</ul>';
+  }
+ }
+ h+='</div><div style="margin-top:12px"><button class="btn-p" '+(run?'disabled ':'')+'onclick="runAi()">'+esc(a?T.ai_recheck:T.ai_check)+'</button></div>';
+ h+='<div class="hint" style="margin-top:10px">'+esc(T.ai_disclaimer)+'</div></div>';
+ return h;
+}
 function showCvFrame(){if(!MODAL)return;CV_FRAME.add(MODAL.user+'||'+MODAL.title);renderModal()}
 async function openItem(it){
  MODAL={user:it.user,title:it.title,origin:it.origin,host:it.host,api:it.api,label:it.label,bytes:it.bytes,created:it.created};
@@ -2109,10 +2294,12 @@ document.addEventListener('keydown',e=>{if(e.key!=='Tab'||!MODAL)return;
 function leftHtml(ex){
  const m=MODAL;
  let h='<div class="md-tabs">';
- [['article',T.tab_article,T.tip_tab_article],['history',T.tab_history,T.tip_tab_history],['copyvio',T.tab_cv,T.tip_tab_cv]].forEach(x=>{
+ [['article',T.tab_article,T.tip_tab_article],['history',T.tab_history,T.tip_tab_history],['copyvio',T.tab_cv,T.tip_tab_cv],['ai',T.tab_ai,T.tip_tab_ai]].forEach(x=>{
   h+='<button data-tab="'+x[0]+'" title="'+esc(x[2])+'" class="'+(MTAB===x[0]?'on':'')+'">'+esc(x[1])+'</button>'});
  h+='<a class="hint" style="margin-left:auto" target="_blank" rel="noopener" title="'+esc(T.iframe_hint)+'" href="'+esc(articleLink(m.origin,m.title))+'">'+T.open_new+'</a></div>';
- if(MTAB==='copyvio'){
+ if(MTAB==='ai'){
+  h+=aiPane(m);
+ }else if(MTAB==='copyvio'){
   const key=m.user+'||'+m.title,c=COPYVIO[key],run=CV_RUN.has(key),url=cvUrl(m);
   h+='<div class="md-pane" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">';
   h+='<div role="status" aria-live="polite">';
@@ -2176,6 +2363,7 @@ function rightHtml(){
  h+='<span class="chip" style="background:'+(m.created?'var(--cdx-ok-subtle)':'var(--acc-soft)')+';color:'+(m.created?'var(--cdx-ok-text)':'var(--acc)')+'">'+(m.created?T.created:T.expanded)+'</span>';
  h+='<span class="chip '+(rev?'st-ok':'st-todo')+'"'+(rev&&!legacyDone(m.user)?' style="cursor:pointer" title="'+esc(T.tip_unrev)+'" role="button" tabindex="0" onkeydown="kbd(event,toggleReviewed)" onclick="toggleReviewed()"':' title="'+esc(T.tip_status)+'"')+'>'+(rev?'✓ '+T.reviewed:'● '+T.unreviewed)+'</span>';
  h+=cvChip(m.user,m.title,true);
+ h+=aiChip(m.user,m.title,true);
  h+='<span class="hint mono">'+esc(m.label)+' · +'+fmtN(m.bytes)+(LANG==='uk'?' Б':' B')+'</span></div>';
  h+='<div class="hint">'+esc(m.user)+'</div>';
  if((ad.assigned||[]).length)h+='<div class="hint" style="margin-top:4px">'+T.assigned_to+': '+ad.assigned.map(l=>esc(juryName(l))).join(', ')+'</div>';
@@ -2193,7 +2381,7 @@ function rightHtml(){
   h+='<details style="margin-top:12px"><summary style="cursor:pointer;min-height:24px">'+esc(T.excl_btn)+'</summary>'
    +'<div style="padding:8px 0"><label class="lbl" for="exclReason" style="margin-top:0">'+esc(T.excl_reason)+'</label>'
    +'<input id="exclReason" list="exclList" maxlength="300" placeholder="'+esc(T.excl_ph)+'">'
-   +'<datalist id="exclList"><option value="'+esc(T.excl_p1)+'"><option value="'+esc(T.excl_p2)+'"><option value="'+esc(T.excl_p3)+'"></datalist>'
+   +'<datalist id="exclList"><option value="'+esc(T.excl_p1)+'"><option value="'+esc(T.excl_p2)+'"><option value="'+esc(T.excl_p3)+'"><option value="'+esc(T.excl_p4)+'"></datalist>'
    +hintHelp(T.excl_h,'margin-top:4px')
    +'<button class="btn-d" style="margin-top:8px" onclick="excludeM(true)">'+esc(T.excl_confirm)+'</button></div></details>';
  }
@@ -2225,7 +2413,7 @@ function renderModal(){
  // ліва частина перебудовується лише при зміні статті/вкладки — щоб iframe не перезавантажувався
  const left=document.getElementById('mdLeft');
  const uk2=MODAL.user+'||'+MODAL.title;
- const lk=key+'|'+MTAB+'|'+(MTAB==='copyvio'?[COPYVIO[uk2]?COPYVIO[uk2].checked:'',CV_RUN.has(uk2)?1:0,CV_FRAME.has(uk2)?1:0,CV_ERR[uk2]||''].join(','):(MTAB==='article'?'':(HIST_CACHE[key]?'1':'0')));
+ const lk=key+'|'+MTAB+'|'+(MTAB==='copyvio'?[COPYVIO[uk2]?COPYVIO[uk2].checked:'',CV_RUN.has(uk2)?1:0,CV_FRAME.has(uk2)?1:0,CV_ERR[uk2]||''].join(','):(MTAB==='ai'?[AISIGNS[uk2]?AISIGNS[uk2].checked:'',AI_RUN.has(uk2)?1:0,AI_ERR[uk2]||''].join(','):(MTAB==='article'?'':(HIST_CACHE[key]?'1':'0'))));
  if(left.dataset.k!==lk){
   left.dataset.k=lk;left.innerHTML=leftHtml(ex);
   left.querySelectorAll('[data-tab]').forEach(b=>{b.onclick=()=>setTab(b.dataset.tab)});
@@ -2426,6 +2614,7 @@ function render(){
       if(it.st)h+='<span class="chip" style="font-size:12px;background:var(--cdx-warn-subtle);color:var(--cdx-warn)">'+(it.st==='featured'?T.status_featured:(it.st==='list'?T.status_list:T.status_good))+'</span>';
       (it.noms||[]).forEach(n=>{h+='<span class="chip" title="'+esc(T.nom_chip)+'">★ '+esc(n)+'</span>'});
       h+=cvChip(row.user,it.title,false);
+      h+=aiChip(row.user,it.title,false);
       if(ad.excluded)h+='<span class="chip" style="background:var(--cdx-warn-subtle);color:var(--cdx-warn)" title="'+esc(ad.excluded.reason)+'">'+esc(T.excl_badge)+'</span>';
       if(mine)h+='<span class="chip tag-a" style="font-size:12px">'+T.mine+'</span>';
       if(avg!=null)h+='<span class="chip" style="font-size:12px;background:var(--cdx-warn-subtle);color:var(--cdx-warn)">★ '+avg.toFixed(1)+'</span>';
@@ -2458,7 +2647,7 @@ function render(){
  el.querySelectorAll('.art-filt-btn').forEach(b=>{b.onclick=function(){setArtFilter(this.dataset.f)}});
  el.querySelectorAll('.rev-filt-btn').forEach(b=>{b.onclick=function(){setRevFilter(this.dataset.f)}});
  document.getElementById('csvlink').href='/export/'+CID+'.csv?quant='+(QUANT?1:0)+'&qual='+(QUAL?1:0)+(SORT_KEY?'&sort='+SORT_KEY:'');
- renderLoad();renderStatusBox();renderPatrolBox();
+ renderLoad();renderStatusBox();renderPatrolBox();aiBulkRender();
  renderModal();
 }
 window.addEventListener('DOMContentLoaded',()=>{render();if(AUTORUN&&!IS_JURY&&CONTEST)runCheck()});
@@ -2684,6 +2873,7 @@ ANALYSIS_TPL = """
    {% endif %}
   </div>
   <div id="runbar" style="margin-top:6px"></div>
+  {% if me.role=='admin' %}<div id="aibulk" style="margin-top:8px"></div>{% endif %}
  </div>
 </div>
 <div id="statusbox" class="card" style="display:none"></div>
@@ -3017,6 +3207,7 @@ def index():
         pjson=(patrol_json(contest["id"]) if (contest and me.role == "admin") else "null"),
         ajson=json.dumps(assess, ensure_ascii=False),
         cvjson=json.dumps(get_copyvio(contest["id"]) if contest else {}, ensure_ascii=False),
+        aijson=json.dumps(get_aisigns(contest["id"]) if contest else {}, ensure_ascii=False),
         juryjson=json.dumps([{"login": u.login, "name": u.name, "role": u.role,
                               "inc": u.login in ((contest.jury or []) if contest else [])} for u in users
                              if me.role == "admin" or u.login == me.login],
@@ -3433,7 +3624,7 @@ def api_state(cid):
         return jsonify(error="forbidden"), 403
     return jsonify(assess=get_assess(cid, None if session["user"]["role"] == "admin"
                                      else session["user"]["login"]),
-                   copyvio=get_copyvio(cid))
+                   copyvio=get_copyvio(cid), aisigns=get_aisigns(cid))
 
 # ── Експорт CSV ──────────────────────────────────────────────
 @app.route("/export/<cid>.csv")
@@ -3663,6 +3854,239 @@ def api_copyvio():
     res["by"] = session["user"]["name"]
     db().execute("INSERT OR REPLACE INTO article_copyvio VALUES(?,?,?,?,?,?,?,?)",
                  (cid, participant, article, res["confidence"], res["url"], res["violation"],
+                  res["checked"], res["by"]))
+    db().commit()
+    return jsonify(ok=True, result=res)
+
+# ── Ознаки ШІ-тексту та перевірка джерел ─────────────────────
+# Автоматичні детектори ШІ ненадійні (так вважає й WikiProject AI Cleanup), тому шукаємо лише
+# чіткі, перевірювані сліди: службові позначки чат-ботів, параметри відстеження в посиланнях,
+# нерозкриті шаблони, а також проблеми з джерелами (посилання, що не відкриваються, хибні ISBN/DOI).
+import html as _html_mod
+import ipaddress
+import socket
+from concurrent.futures import ThreadPoolExecutor
+from html.parser import HTMLParser
+
+AI_MAX_LINKS = 40
+_AI_SEM = threading.BoundedSemaphore(2)  # одночасно не більше двох важких перевірок
+AI_STRONG = [
+    ("utm", re.compile(r"[?&](?:utm_source=(?:chatgpt\.com|openai|copilot\.com)|referrer=grok\.com)", re.I)),
+    ("refmark", re.compile(r"contentReference|oaicite|oai_citation|\[(?:attached_file|web):\d+\]|<grok-card|"
+                           r"turn\d+(?:search|image|view|news|forecast)\d+|\{\"attribution\":\{\"attributableIndex\"", re.I)),
+    ("placeholder", re.compile(r"===INSERT_SOURCE_URL_\d+===|\b20\d\d-XX-XX\b|"
+                               r"\[(?:Your Name|Entertainer's Name|Insert [A-Za-z ]{2,30}|INSERT [A-Z_ ]{2,30})\]")),
+    ("fence", re.compile(r"^```", re.M)),
+    ("speech", re.compile(r"as an ai language model|i hope this helps|as of my last knowledge update|"
+                          r"як мовна модель|як штучний інтелект|сподіваюся?ь?,? це допомож|станом на мою останню|"
+                          r"як языковая модель|как языковая модель|надеюсь, это поможет", re.I)),
+]
+AI_WEAK = [
+    ("md_h", re.compile(r"^#{2,4} +[^\n.]{3,80}$", re.M)),
+    ("md_b", re.compile(r"\*\*[^*\n]{2,80}\*\*")),
+    ("hr", re.compile(r"^---+\s*$", re.M)),
+]
+_URL_RE = re.compile(r"https?://[^\s\]\[|<>\"{}]+", re.I)
+_SKIP_HOST = re.compile(r"(?:^|\.)(?:wikipedia|wikimedia|wikidata|wikivoyage|wikisource|wikibooks|wikiquote|"
+                        r"wiktionary|mediawiki)\.org$|(?:^|\.)archive\.(?:org|ph|is|today)$", re.I)
+
+def _wp_api(host, params):
+    m = _CV_HOST.match(host or "")
+    if not m:
+        raise ValueError("unsupported project")
+    q = urllib.parse.urlencode(params)
+    req = urllib.request.Request(f"https://{host}/w/api.php?{q}", headers={"User-Agent": CV_UA})
+    with urllib.request.urlopen(req, timeout=25) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+class _AddedLines(HTMLParser):
+    """Зі сторінки порівняння версій MediaWiki бере лише додані рядки."""
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.on, self.buf, self.out = False, [], []
+    def handle_starttag(self, tag, attrs):
+        if tag == "td" and "diff-addedline" in ((dict(attrs).get("class") or "").split()):
+            self.on, self.buf = True, []
+    def handle_endtag(self, tag):
+        if tag == "td" and self.on:
+            self.out.append("".join(self.buf))
+            self.on = False
+    def handle_data(self, data):
+        if self.on:
+            self.buf.append(data)
+
+def ai_fetch_text(host, title, created, start):
+    """Текст для аналізу: для нової статті — весь вікітекст, для доповненої — лише додане після початку
+    конкурсу (різниця між останньою версією до старту і поточною). Повертає (текст, 'added'|'full')."""
+    base = {"action": "query", "format": "json", "formatversion": "2", "redirects": "1", "titles": title}
+    if not created and start:
+        d = _wp_api(host, {**base, "prop": "revisions", "rvlimit": "1", "rvdir": "older",
+                           "rvstart": f"{start}T00:00:00Z", "rvprop": "ids"})
+        revs = ((d.get("query", {}).get("pages") or [{}])[0].get("revisions")) or []
+        if revs:
+            c = _wp_api(host, {"action": "compare", "format": "json", "formatversion": "2",
+                               "fromrev": str(revs[0]["revid"]), "torelative": "cur", "prop": "diff"})
+            parser = _AddedLines()
+            parser.feed((c.get("compare") or {}).get("body") or "")
+            return "\n".join(parser.out), "added"
+    d = _wp_api(host, {**base, "prop": "revisions", "rvprop": "content", "rvslots": "main"})
+    pg = (d.get("query", {}).get("pages") or [{}])[0]
+    revs = pg.get("revisions") or []
+    if pg.get("missing") or not revs:
+        raise RuntimeError("page not found")
+    return revs[0]["slots"]["main"]["content"], "full"
+
+def _isbn_ok(raw):
+    v = re.sub(r"[^0-9Xx]", "", raw)
+    if len(v) == 10 and "X" not in v[:-1].upper():
+        tot = sum((10 - i) * (10 if c in "Xx" else int(c)) for i, c in enumerate(v))
+        return tot % 11 == 0
+    if len(v) == 13 and v.isdigit():
+        return sum(int(c) * (1 if i % 2 == 0 else 3) for i, c in enumerate(v)) % 10 == 0
+    return False
+
+def _clean_url(u):
+    u = u.rstrip(".,;:!?'\"")
+    while u.endswith(")") and u.count("(") < u.count(")"):
+        u = u[:-1]
+    return u
+
+def ai_extract(text):
+    """Зовнішні посилання, DOI і ISBN з тексту (посилання на проєкти Вікімедіа й архіви пропускаємо)."""
+    urls = []
+    for u in map(_clean_url, _URL_RE.findall(text)):
+        host = urllib.parse.urlparse(u).hostname or ""
+        if host and not _SKIP_HOST.search(host) and u not in urls:
+            urls.append(u)
+    dois = list(dict.fromkeys(m.strip().rstrip(".,;") for m in
+                              re.findall(r"\|\s*doi\s*=\s*(10\.\d{4,9}/[^\s|}\]]+)", text, re.I)))
+    isbns = list(dict.fromkeys(m.strip() for m in
+                               re.findall(r"(?:\|\s*isbn\s*=\s*|\bISBN[\s:]+)([0-9][0-9Xx\- ]{8,16}[0-9Xx])", text, re.I)))
+    return urls, dois, isbns
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None  # переадресацію не виконуємо: сама відповідь 3xx означає, що адреса жива
+
+_LINK_OPENER = urllib.request.build_opener(_NoRedirect)
+_LINK_UA = "Mozilla/5.0 (compatible; wikirank-jury/1.0; +https://wikirank.toolforge.org)"
+
+def _public_host(host):
+    """True — публічна адреса, False — внутрішня (не перевіряємо), None — ім'я не існує."""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except socket.gaierror:
+        return None
+    try:
+        return all(ipaddress.ip_address(i[4][0]).is_global for i in infos)
+    except ValueError:
+        return False
+
+def check_link(url):
+    """'ok' | 'dead:<причина>' | 'unsure:<причина>' | 'skip'. Тіло відповіді не читаємо."""
+    p = urllib.parse.urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return "skip"
+    pub = _public_host(p.hostname)
+    if pub is None:
+        return "dead:DNS"
+    if pub is False:
+        return "skip"
+    last = "unsure:error"
+    for method in ("HEAD", "GET"):
+        req = urllib.request.Request(url, method=method, headers={"User-Agent": _LINK_UA})
+        try:
+            with _LINK_OPENER.open(req, timeout=6):
+                return "ok"
+        except urllib.error.HTTPError as e:
+            if 300 <= e.code < 400:
+                return "ok"
+            if e.code in (404, 410):
+                if method == "GET":
+                    return f"dead:{e.code}"
+                last = f"dead:{e.code}"
+                continue  # частина серверів помилково віддає 404 на HEAD
+            last = f"unsure:{e.code}"
+            if method == "HEAD" and e.code in (403, 405, 501):
+                continue
+            return last
+        except Exception as e:  # тайм-аут, TLS, відмова з'єднання — не вважаємо мертвим
+            return "unsure:" + type(e).__name__
+    return last
+
+def ai_check_links(urls):
+    """Паралельна перевірка адрес; повертає {url: статус}."""
+    out = {}
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futs = {u: ex.submit(check_link, u) for u in urls}
+        for u, f in futs.items():
+            try:
+                out[u] = f.result(timeout=45)
+            except Exception:
+                out[u] = "unsure:timeout"
+    return out
+
+def ai_analyze(text, scope, link_checker=None, links=True):
+    """Аналіз тексту: ознаки чат-бота, стан посилань, DOI/ISBN. Усі результати — лише підказки."""
+    link_checker = link_checker or ai_check_links
+    findings = []
+    for sev, pats in (("strong", AI_STRONG), ("weak", AI_WEAK)):
+        for code, rx in pats:
+            hits = [m.group(0).strip() for m in rx.finditer(text)]
+            if hits:
+                findings.append({"code": code, "severity": sev, "count": len(hits),
+                                 "samples": list(dict.fromkeys(h[:60] for h in hits))[:3]})
+    urls, dois, isbns = ai_extract(text)
+    trunc = len(urls) > AI_MAX_LINKS
+    urls = urls[:AI_MAX_LINKS]
+    doi_urls = {d: "https://doi.org/" + urllib.parse.quote(d, safe="/()") for d in dois[:20]}
+    status = link_checker(urls + list(doi_urls.values())) if (links and (urls or doi_urls)) else {}
+    dead = [{"url": u, "reason": status[u].split(":", 1)[1]} for u in urls if status.get(u, "").startswith("dead:")]
+    unsure = sum(1 for u in urls if status.get(u, "").startswith("unsure:"))
+    checked = sum(1 for u in urls if not status.get(u, "skip").startswith("skip"))
+    ids = [{"kind": "DOI", "value": d} for d, u in doi_urls.items() if status.get(u, "").startswith("dead:")]
+    ids += [{"kind": "ISBN", "value": i} for i in isbns if not _isbn_ok(i)]
+    strong = any(f["severity"] == "strong" for f in findings)
+    if strong or len(dead) >= 3:
+        level = "signs"
+    elif findings or dead or ids:
+        level = "check"
+    else:
+        level = "none"
+    return {"level": level, "scope": scope, "findings": findings,
+            "links": {"checked": checked, "dead": dead, "unsure": unsure, "truncated": trunc, "skipped": not links},
+            "ids": ids}
+
+def get_aisigns(cid):
+    out = {}
+    for r in db().execute("SELECT * FROM article_aisigns WHERE contest_id=?", (cid,)):
+        d = json.loads(r["data"])
+        d.update(level=r["level"], checked=r["checked"], by=r["by_name"])
+        out[f"{r['participant']}||{r['article']}"] = d
+    return out
+
+@app.route("/api/aisigns", methods=["POST"])
+@login_required
+def api_aisigns():
+    """Пошук слідів чат-бота й перевірка джерел для однієї статті (за кнопкою); результат зберігається."""
+    d = request.get_json() or {}
+    cid, participant, article = d.get("contest"), d.get("participant"), (d.get("article") or "").strip()
+    if not cid or not contest_access(cid):
+        return jsonify(error="forbidden"), 403
+    contest = next((c for c in get_contests() if c["id"] == cid), None)
+    if not contest or participant not in contest["participants"] or not article:
+        return jsonify(error="bad request"), 400
+    try:
+        with _AI_SEM:
+            text, scope = ai_fetch_text(d.get("host"), article, bool(d.get("created")), contest.get("start"))
+            res = ai_analyze(text, scope, links=d.get("links") is not False)
+    except Exception as e:  # мережа, відсутня сторінка, невідомий проєкт
+        return jsonify(error=str(e)[:300]), 502
+    res["checked"] = time.strftime("%Y-%m-%d %H:%M")
+    res["by"] = session["user"]["name"]
+    stored = {k: v for k, v in res.items() if k not in ("checked", "by", "level")}
+    db().execute("INSERT OR REPLACE INTO article_aisigns VALUES(?,?,?,?,?,?,?)",
+                 (cid, participant, article, res["level"], json.dumps(stored, ensure_ascii=False),
                   res["checked"], res["by"]))
     db().commit()
     return jsonify(ok=True, result=res)
