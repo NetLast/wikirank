@@ -1064,3 +1064,300 @@ class TestAccessibility:
         # адмін за замовчуванням створюється в init_db (admin/admin у тестовому середовищі)
         res = self._run(client, ["/", "/?view=admin"])
         assert all(not v for v in res.values()), res
+
+
+class TestAiSigns:
+    """Ознаки ШІ-тексту та перевірка джерел: аналіз, збереження, права, інтерфейс."""
+
+    @staticmethod
+    def _lc(mapping=None):
+        return lambda urls: {u: (mapping or {}).get(u, "ok") for u in urls}
+
+    def test_strong_artifacts_detected(self):
+        txt = ("Текст[https://x.org/a?utm_source=chatgpt.com] :contentReference[oaicite:0]{index=0}\n"
+               "```\nкод\n```\nI hope this helps! Дата 2025-XX-XX")
+        r = wr.ai_analyze(txt, "full", self._lc())
+        codes = {f["code"] for f in r["findings"]}
+        assert {"utm", "refmark", "fence", "speech", "placeholder"} <= codes
+        assert r["level"] == "signs"
+
+    def test_clean_text_has_no_signs(self):
+        r = wr.ai_analyze("Звичайний текст зі [[сторінкою]] та https://example.org/doc", "full", self._lc())
+        assert r["level"] == "none" and r["findings"] == [] and r["links"]["checked"] == 1
+
+    def test_weak_markdown_only_is_hint(self):
+        r = wr.ai_analyze("## Розділ\n**жирний** текст\n---\n", "full", self._lc())
+        assert r["level"] == "check" and all(f["severity"] == "weak" for f in r["findings"])
+
+    def test_dead_links_levels(self):
+        urls = [f"https://s{i}.org/p" for i in range(3)]
+        m = {u: "dead:404" for u in urls}
+        r = wr.ai_analyze(" ".join(urls), "full", self._lc(m))
+        assert len(r["links"]["dead"]) == 3 and r["level"] == "signs"
+        r1 = wr.ai_analyze(urls[0], "full", self._lc({urls[0]: "dead:404"}))
+        assert r1["level"] == "check"
+        r2 = wr.ai_analyze(urls[0], "full", self._lc({urls[0]: "unsure:403"}))
+        assert r2["level"] == "none" and r2["links"]["unsure"] == 1
+
+    def test_wikimedia_and_archive_links_skipped(self):
+        urls, _, _ = wr.ai_extract("https://uk.wikipedia.org/wiki/A https://web.archive.org/web/1/x https://a.org/b).")
+        assert urls == ["https://a.org/b"]
+
+    def test_isbn_and_doi(self):
+        assert wr._isbn_ok("978-0-306-40615-7") and not wr._isbn_ok("978-0-306-40615-8")
+        assert wr._isbn_ok("0-306-40615-2") and not wr._isbn_ok("0-306-40615-3")
+        txt = "{{cite book|isbn=978-0-306-40615-8|doi=10.1000/xyz}}"
+        r = wr.ai_analyze(txt, "full", self._lc({"https://doi.org/10.1000/xyz": "dead:404"}))
+        kinds = {(i["kind"]) for i in r["ids"]}
+        assert kinds == {"DOI", "ISBN"} and r["level"] == "check"
+
+    def test_link_checker_blocks_private_hosts(self):
+        assert wr.check_link("http://127.0.0.1/x") == "skip"
+        assert wr.check_link("ftp://example.org/x") == "skip"
+
+    def test_added_lines_parser(self):
+        p = wr._AddedLines()
+        p.feed('<table><tr><td class="diff-addedline"><div>новий <ins>текст</ins></div></td>'
+               '<td class="diff-deletedline">старий</td></tr></table>')
+        assert p.out == ["новий текст"]
+
+    def test_store_state_and_ui(self, admin, monkeypatch):
+        c = make_contest(admin)
+        monkeypatch.setattr(wr, "ai_fetch_text", lambda *a: ("oai_citation x", "full"))
+        monkeypatch.setattr(wr, "ai_check_links", self._lc())
+        body = {"contest": c["id"], "participant": "Учасник1", "article": "Стаття А", "host": "uk.wikipedia.org"}
+        r = admin.post("/api/aisigns", json=body)
+        assert r.status_code == 200 and r.get_json()["result"]["level"] == "signs"
+        a = admin.get(f"/api/state/{c['id']}").get_json()["aisigns"]["Учасник1||Стаття А"]
+        assert a["level"] == "signs" and a["by"] and a["findings"][0]["code"] == "refmark"
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert '"Учасник1||Стаття А"' in html and "['ai',T.tab_ai,T.tip_tab_ai]" in html
+
+    def test_access_bad_input_and_failure(self, admin, monkeypatch):
+        c = make_contest(admin)
+        make_jury(admin)
+        body = {"contest": c["id"], "participant": "Учасник1", "article": "Ст", "host": "uk.wikipedia.org"}
+        assert admin.post("/api/aisigns", json={**body, "participant": "Хтось"}).status_code == 400
+        def boom(*a):
+            raise RuntimeError("page not found")
+        monkeypatch.setattr(wr, "ai_fetch_text", boom)
+        assert admin.post("/api/aisigns", json=body).status_code == 502
+        assert admin.get(f"/api/state/{c['id']}").get_json()["aisigns"] == {}
+        login_as(admin, "jury1", "jurypass")
+        assert admin.post("/api/aisigns", json=body).status_code == 403
+
+    def test_fetch_rejects_foreign_host(self):
+        import pytest
+        with pytest.raises(ValueError):
+            wr.ai_fetch_text("evil.example.com", "A", True, None)
+
+    def test_i18n_keys(self):
+        keys = set(wr._AIS["uk"])
+        assert keys == set(wr._AIS["en"]) == set(wr._AIS["pl"])
+
+
+class TestAiBulk:
+    def test_links_flag_skips_checks(self):
+        called = []
+        r = wr.ai_analyze("https://a.org/x ISBN 978-0-306-40615-8", "full",
+                          lambda urls: called.append(urls) or {}, links=False)
+        assert not called and r["links"]["skipped"] and r["links"]["checked"] == 0
+        assert [i["kind"] for i in r["ids"]] == ["ISBN"]
+
+    def test_route_passes_flag_and_ui_present(self, admin, monkeypatch):
+        c = make_contest(admin)
+        monkeypatch.setattr(wr, "ai_fetch_text", lambda *a: ("https://a.org/x", "full"))
+        def boom(urls):
+            raise AssertionError("links must not be checked")
+        monkeypatch.setattr(wr, "ai_check_links", boom)
+        r = admin.post("/api/aisigns", json={"contest": c["id"], "participant": "Учасник1",
+                                            "article": "С", "host": "uk.wikipedia.org", "links": False})
+        assert r.status_code == 200 and r.get_json()["result"]["links"]["skipped"] is True
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert 'id="aibulk"' in html and "runAiBulk" in html
+
+    def test_bulk_i18n(self):
+        for k in ("ai_bulk", "ai_bulk_stop", "ai_bulk_nolinks", "ai_nolinks_note", "tip_ai_bulk"):
+            assert all(k in wr.T[l] for l in ("uk", "en", "pl"))
+
+
+class TestTranslations:
+    """Переклади: відповідники en/ru, ознаки перекладу, збереження, експорт XLSX."""
+
+    @staticmethod
+    def _fake_api(data):
+        """data: {title_uk: {...}} -> імітація api.php для tr_collect."""
+        def fake(host, params):
+            if host == "www.wikidata.org":
+                q = params["ids"]
+                sl = {}
+                if data.get("en_title"):
+                    sl["enwiki"] = {"title": data["en_title"]}
+                if data.get("ru_title"):
+                    sl["ruwiki"] = {"title": data["ru_title"]}
+                return {"entities": {q: {"sitelinks": sl}}}
+            if host == "uk.wikipedia.org":
+                if params.get("prop") == "info|pageprops|langlinks":
+                    return {"query": {"pages": [{"title": params["titles"], "length": data["uk"],
+                                                 "pageprops": {"wikibase_item": "Q42"}}]}}
+                if params.get("prop") == "revisions" and params.get("rvdir") == "newer":
+                    return {"query": {"pages": [{"revisions": [{"revid": 1, "timestamp": "2026-03-01T10:00:00Z",
+                            "user": "U", "comment": data.get("comment", ""), "tags": data.get("tags", [])}]}]}}
+                if params.get("prop") == "templates":
+                    pages = [{"ns": 0, "title": params["titles"].split("|")[0]}]
+                    if data.get("tpl"):
+                        pages.append({"ns": 1, "title": "Обговорення:X",
+                                      "templates": [{"ns": 10, "title": "Шаблон:" + data["tpl"]}]})
+                    return {"query": {"pages": pages}}
+                if params.get("prop") == "revisions":
+                    return {"query": {"pages": [{"revisions": [{"slots": {"main": {"content": data.get("talk", "")}}}]}]}}
+            if host in ("en.wikipedia.org", "ru.wikipedia.org"):
+                n = data.get(host[:2])
+                return {"query": {"pages": [{"title": params["titles"], "length": n}]}}
+            raise AssertionError((host, params))
+        return fake
+
+    def test_evidence_levels_and_lang(self):
+        ev, lang, conf = wr.tr_evidence({"tags": ["contenttranslation"], "comment": ""}, [], "")
+        assert conf == "high" and lang == "" and ev[0]["kind"] == "tag"
+        ev, lang, conf = wr.tr_evidence({"tags": [], "comment": "Переклад з [[:en:Foo]]"}, [], "")
+        assert conf == "mid" and lang == "en"
+        ev, lang, conf = wr.tr_evidence({"tags": [], "comment": "переклад з російської"}, [], "")
+        assert lang == "ru" and conf == "mid"
+        ev, lang, conf = wr.tr_evidence({"tags": [], "comment": "Створення"}, ["Перекладена стаття"], "de")
+        assert conf == "high" and lang == "de"
+        ev, lang, conf = wr.tr_evidence({"tags": ["visualeditor"], "comment": "Створення статті"}, [], "")
+        assert ev == [] and conf == "none"
+
+    def test_collect_full(self, monkeypatch):
+        d = {"uk": 5000, "en_title": "Foo", "ru_title": "Фу", "en": 4000, "ru": 6000,
+             "tags": ["contenttranslation"], "comment": "Створено шляхом перекладу «[[:en:Foo]]»"}
+        monkeypatch.setattr(wr, "_api_json", self._fake_api(d))
+        r = wr.tr_collect("Фу-стаття")
+        assert r["qid"] == "Q42" and r["uk"]["bytes"] == 5000 and r["en"]["bytes"] == 4000
+        assert r["ru"]["url"].startswith("https://ru.wikipedia.org/wiki/")
+        assert r["translated"] and r["src_lang"] == "en" and r["confidence"] == "high"
+
+    def test_collect_template_lang_and_missing_versions(self, monkeypatch):
+        d = {"uk": 100, "tpl": "Перекладена стаття", "talk": "{{Перекладена стаття|pl|Bar|коментар}}"}
+        monkeypatch.setattr(wr, "_api_json", self._fake_api(d))
+        r = wr.tr_collect("Бар")
+        assert r["en"] is None and r["ru"] is None
+        assert r["src_lang"] == "pl" and r["confidence"] == "high"
+        assert [e["kind"] for e in r["evidence"]] == ["template"]
+
+    def test_api_route_store_and_rights(self, admin, monkeypatch):
+        c = make_contest(admin)
+        make_jury(admin)
+        monkeypatch.setattr(wr, "_api_json", self._fake_api({"uk": 10, "en_title": "A", "en": 5}))
+        body = {"contest": c["id"], "participant": "Учасник1", "article": "Стаття А", "host": "uk.wikipedia.org"}
+        r = admin.post("/api/translation", json=body)
+        assert r.status_code == 200 and r.get_json()["result"]["en"]["bytes"] == 5
+        assert "Учасник1||Стаття А" in admin.get(f"/api/state/{c['id']}").get_json()["trkeys"]
+        assert admin.post("/api/translation", json={**body, "host": "en.wikipedia.org"}).status_code == 400
+        assert admin.post("/api/translation", json={**body, "participant": "Хтось"}).status_code == 400
+        login_as(admin, "jury1", "jurypass")
+        assert admin.post("/api/translation", json=body).status_code == 403
+
+    def test_api_failure_stores_nothing(self, admin, monkeypatch):
+        c = make_contest(admin)
+        def boom(*a, **k):
+            raise RuntimeError("page not found")
+        monkeypatch.setattr(wr, "_api_json", boom)
+        r = admin.post("/api/translation", json={"contest": c["id"], "participant": "Учасник1",
+                                                 "article": "Х", "host": "uk.wikipedia.org"})
+        assert r.status_code == 502
+        assert admin.get(f"/api/state/{c['id']}").get_json()["trkeys"] == []
+
+    def test_foreign_host_rejected(self):
+        import pytest
+        with pytest.raises(ValueError):
+            wr._api_json("evil.example.com", {})
+
+    def test_ui_buttons_present(self, admin):
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert 'id="trbulk"' in html and "runTrBulk" in html
+
+    def test_i18n_keys(self):
+        assert set(wr._TR["uk"]) == set(wr._TR["en"]) == set(wr._TR["pl"])
+        assert all(len(wr._TR[l]["tr_h"]) == 20 for l in ("uk", "en", "pl"))
+
+    def test_export_requires_data_then_builds(self, admin, monkeypatch, tmp_path):
+        c = make_contest(admin)
+        assert admin.get(f"/export/{c['id']}/translations.xlsx").status_code == 409
+        # імітуємо збережені результати перевірки внеску з однією створеною статтею
+        import json as _j
+        with wr.app.app_context():
+            wr.db().execute("INSERT OR REPLACE INTO results(contest_id, data) VALUES(?,?)",
+                            (c["id"], _j.dumps({"Учасник1": {"bytes": 5000, "perProject": {"uk.wikipedia.org": {
+                                "list": [{"title": "Стаття А", "bytes": 5000, "created": True},
+                                         {"title": "Доповнена", "bytes": 800, "created": False}]}}}})))
+            wr.db().commit()
+        monkeypatch.setattr(wr, "_api_json", self._fake_api(
+            {"uk": 5000, "en_title": "A", "en": 4000, "tags": ["contenttranslation"], "comment": "[[:en:A]] переклад"}))
+        admin.post("/api/translation", json={"contest": c["id"], "participant": "Учасник1",
+                                             "article": "Стаття А", "host": "uk.wikipedia.org"})
+        r = admin.get(f"/export/{c['id']}/translations.xlsx")
+        assert r.status_code == 200
+        import io, openpyxl
+        tt = wr.T["uk"]
+        wb = openpyxl.load_workbook(io.BytesIO(r.data))
+        assert wb.sheetnames == [tt["tr_s_sum"], tt["tr_s_all"], tt["tr_s_cmp"], tt["tr_s_both"], tt["tr_s_mark"]]
+        ws = wb[tt["tr_s_all"]]
+        row = [c_.value for c_ in ws[5]]
+        assert row[0] == "Стаття А" and row[3] == 5000 and row[4] == 4000 and row[5] is None
+        assert row[11] == "en" and row[16] == "Учасник1" and row[18] == tt["tr_conf_high"]
+        assert row[6] == '=IF(E5="","",D5-E5)' and row[12].startswith("https://uk.wikipedia.org/wiki/")
+        assert [c_.value for c_ in ws[4]][:4] == ["Стаття українською", "Номінація", "Дата створення", "UA, байт"]
+        assert ws.max_row == 5   # «доповнена» стаття не потрапила
+        assert wb[tt["tr_s_mark"]].max_row == 5 and wb[tt["tr_s_both"]].max_row == 4
+
+
+class TestTranslationsXlsxLayout:
+    def _rows(self):
+        def row(u, title, uk, en, ru, tags, cm, nom="", nk=()):
+            ev, l, conf = wr.tr_evidence({"tags": tags, "comment": cm}, [], "")
+            mk = lambda c, b: {"title": title, "url": f"https://{c}.wikipedia.org/wiki/x", "bytes": b} if b else None
+            return {"user": u, "title": title, "nom": nom or "Загальна", "nk": list(nk), "data": {
+                "qid": "Q1", "uk": {"title": title, "url": "https://uk.wikipedia.org/wiki/x", "bytes": uk},
+                "en": mk("en", en), "ru": mk("ru", ru), "collected": "2026-12-02 10:00",
+                "first": {"ts": "2026-07-15T10:00:00Z", "comment": cm, "tags": tags},
+                "evidence": ev, "translated": bool(ev), "src_lang": l, "confidence": conf}}
+        return [row("А", "Мала", 300, None, None, [], ""),
+                row("А", "Велика", 5000, 4000, 3000, ["contenttranslation"], "[[:ru:X]]", "Спадщина", ["sp"]),
+                row("Б", "Середня", 900, 1000, 800, [], "переклад з англійської", "Спадщина; Вулиці", ["sp", "st"])]
+
+    def test_sorted_and_sheets_and_recalc(self, tmp_path):
+        import io, openpyxl, subprocess, shutil
+        t = wr.T["uk"]
+        data = wr.build_translations_xlsx({"name": "Конкурс"}, self._rows(), 5, t, [("sp", "Спадщина"), ("st", "Вулиці")])
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+        ws = wb[t["tr_s_all"]]
+        assert [ws.cell(r, 1).value for r in (5, 6, 7)] == ["Велика", "Середня", "Мала"]   # за UA, байт ↓
+        assert ws["H5"].value == 25.0 and ws["K5"].value == "Так" and ws["K7"].value == "—"
+        assert wb[t["tr_s_both"]].max_row == 5 and wb[t["tr_s_cmp"]].max_row == 6
+        sm = wb[t["tr_s_sum"]]
+        vals = {sm.cell(r, 1).value: sm.cell(r, 2).value for r in range(6, 16)}
+        assert vals[t["tr_r_total"]] == 5 and vals[t["tr_r_either"]] == 2 and vals[t["tr_r_mark"]] == 2
+        noms = {sm.cell(r, 7).value: sm.cell(r, 8).value for r in range(6, 9)}
+        assert noms == {"Загальна": 1, "Спадщина": 2, "Вулиці": 1}
+        if shutil.which("soffice"):
+            p = tmp_path / "t.xlsx"
+            p.write_bytes(data)
+            subprocess.run(["soffice", "--headless", "--convert-to", "xlsx", "--outdir", str(tmp_path / "o"), str(p)],
+                           capture_output=True, timeout=120)
+            b = openpyxl.load_workbook(tmp_path / "o" / "t.xlsx", data_only=True)
+            for w in wb.worksheets:
+                for row_ in w.iter_rows():
+                    for c in row_:
+                        v2 = b[w.title][c.coordinate].value
+                        if c.value in (None, "") and v2 in (None, ""):
+                            continue
+                        assert c.value == v2 or (isinstance(c.value, (int, float)) and abs(c.value - v2) < 1e-9), (w.title, c.coordinate, c.value, v2)
+
+    def test_autosummary_is_not_evidence(self):
+        ev, lang, conf = wr.tr_evidence({"tags": [], "comment": "Створена сторінка: Стаття про переклад [[:en:X]]"}, [], "")
+        assert ev == [] and conf == "none"
+        ev, lang, conf = wr.tr_evidence({"tags": [], "comment": "Створено шляхом перекладу сторінки «[[:ru:Special:Redirect/revision/1|Х]]»"}, [], "")
+        assert lang == "ru" and conf == "mid"
