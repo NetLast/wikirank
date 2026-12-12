@@ -134,6 +134,10 @@ def init_db():
     if "min_created" not in cols:
         # мінімум байтів для нової (започаткованої) статті (0 = без обмеження)
         con.execute("ALTER TABLE contests ADD COLUMN min_created INTEGER DEFAULT 0")
+    cvc = [r[1] for r in con.execute("PRAGMA table_info(article_copyvio)")]
+    if "extra" not in cvc:
+        # JSON з деталями перевірки доповнень: {scope, full, base}
+        con.execute("ALTER TABLE article_copyvio ADD COLUMN extra TEXT DEFAULT ''")
     if not had_cj:
         # раніше журі було спільним для всіх конкурсів: щоб не порушити перевірки, що вже тривають,
         # додаємо всіх наявних журі до всіх наявних конкурсів (адмін зможе звузити склад)
@@ -808,6 +812,26 @@ _CVIO = {
 for _l, _d in _CVIO.items():
     T[_l].update(_d)
 
+_CVB = {
+ 'uk': dict(cv_bulk="Перевірити на плагіат", tip_cv_bulk="Copyvios для найкращих за балами журі статей (нові: уся стаття, доповнені: лише доповнення), по одній, ≈25 с на статтю",
+            cv_bulk_top_a="топ", cv_bulk_top_b="нових і доповнених за балами журі",
+            cv_added_note="Перевірено лише доповнення в межах кампанії. Збіг статті на кінець кампанії: {full}%, до кампанії: {base}%, приріст: {own}%. Це оцінка: Copyvios порівнює версії статті цілком.", cv_bulk_run="Перевіряю", cv_bulk_done="Перевірено", cv_bulk_fail="помилок",
+            cv_bulk_stop="Зупинити", cv_bulk_eta="залишилось ≈ {m} хв",
+            cv_bulk_quota="Зупинено: кілька помилок поспіль (можливо, вичерпано ліміт пошуку Copyvios). Спробуйте пізніше, перевірені статті збережено."),
+ 'en': dict(cv_bulk="Check for plagiarism", tip_cv_bulk="Copyvios for the best articles by jury score (new: whole article, expanded: additions only), one by one, about 25 s each",
+            cv_bulk_top_a="top", cv_bulk_top_b="new and expanded by jury score",
+            cv_added_note="Only additions made during the campaign were checked. Article match at campaign end: {full}%, before the campaign: {base}%, increase: {own}%. This is an estimate: Copyvios compares whole article versions.", cv_bulk_run="Checking", cv_bulk_done="Checked", cv_bulk_fail="errors",
+            cv_bulk_stop="Stop", cv_bulk_eta="about {m} min left",
+            cv_bulk_quota="Stopped: several errors in a row (the Copyvios search limit may be used up). Try later; checked articles are saved."),
+ 'pl': dict(cv_bulk="Sprawdź pod kątem plagiatu", tip_cv_bulk="Copyvios dla najlepszych wg ocen jury artykułów (nowe: cały artykuł, rozbudowane: tylko dodatki), po kolei, ok. 25 s na artykuł",
+            cv_bulk_top_a="top", cv_bulk_top_b="nowych i rozbudowanych wg ocen jury",
+            cv_added_note="Sprawdzono tylko dodatki z okresu kampanii. Zgodność artykułu na koniec kampanii: {full}%, przed kampanią: {base}%, przyrost: {own}%. To oszacowanie: Copyvios porównuje całe wersje artykułu.", cv_bulk_run="Sprawdzam", cv_bulk_done="Sprawdzono", cv_bulk_fail="błędów",
+            cv_bulk_stop="Zatrzymaj", cv_bulk_eta="zostało ok. {m} min",
+            cv_bulk_quota="Zatrzymano: kilka błędów z rzędu (limit wyszukiwania Copyvios mógł się wyczerpać). Spróbuj później; sprawdzone artykuły zapisano."),
+}
+for _l, _d in _CVB.items():
+    T[_l].update(_d)
+
 # ── Ознаки ШІ-тексту та перевірка джерел ─────────────────────
 _AIS = {
  'uk': dict(
@@ -1302,14 +1326,25 @@ async function mw(api,params,tries){
  if(!r.ok)throw new Error('HTTP '+r.status);
  const d=await r.json();if(d.error)throw new Error(d.error.info||'API error');return d;
 }
+// Відкоти, скасування й ручні повернення версії не є внеском: вони лише відновлюють чужий текст
+const REVERT_TAGS=['mw-rollback','mw-undo','mw-manual-revert'];
+// запасний варіант за стандартними описами правок (правки без тегів: старі, зроблені інструментами)
+const REVERT_PREFIXES=['скасовано редагування','скасовано останнє редагування','скасовано версію','скасування версії',
+ 'відкинуто редагування','відкинуто останнє редагування','відкіт','undid revision','revert'];
+function isRevert(x){
+ if(!x)return false;
+ if((x.tags||[]).some(t=>REVERT_TAGS.indexOf(t)>=0))return true;
+ const c=String(x.comment||'').trim().toLowerCase();
+ return REVERT_PREFIXES.some(p=>c.indexOf(p)===0);
+}
 async function fetchContribs(api,user,startISO,endISO){
  let cont=null,all=[],g=0;
- do{const params={action:'query',list:'usercontribs',ucuser:user,uclimit:'500',ucprop:'title|timestamp|sizediff|flags|ids|comment'};
+ do{const params={action:'query',list:'usercontribs',ucuser:user,uclimit:'500',ucprop:'title|timestamp|sizediff|flags|ids|comment|tags'};
   if(startISO)params.ucend=startISO;if(endISO)params.ucstart=endISO;
   if(cont)params.uccontinue=cont;
   const d=await mw(api,params);
   all.push(...(d.query?.usercontribs||[]));cont=d.continue?.uccontinue||null;g++;
- }while(cont&&g<10);return all;
+ }while(cont&&g<10);return all.filter(c=>!isRevert(c));
 }
 // парсить посилання на шаблон конкурсу -> {api, title, host}
 function templateInfo(url){
@@ -1400,7 +1435,7 @@ async function pageRevisionsWithDiff(api,title){
  let cont=null,all=[],g=0;
  do{
   const params={action:'query',prop:'revisions',titles:title,
-   rvprop:'user|timestamp|size|flags|ids|comment',rvlimit:'500',rvdir:'older'};
+   rvprop:'user|timestamp|size|flags|ids|comment|tags',rvlimit:'500',rvdir:'older'};
   if(cont)params.rvcontinue=cont;
   const d=await mw(api,params);
   const page=Object.values(d.query?.pages||{})[0];
@@ -1704,6 +1739,7 @@ async function runCheck(){
       if(sISO&&r.timestamp<sISO)return;
       if(eISO&&r.timestamp>eISO)return;
       if(!r.user||!out[r.user])return; // рахуємо тільки офіційних учасників конкурсу
+      if(isRevert(r))return;           // відкоти й скасування не є внеском
       const row=out[r.user];
       if(!row.perProject[pr.host])row.perProject[pr.host]={bytes:0,edits:0,_titles:new Set(),_detail:{}};
       const pp=row.perProject[pr.host];
@@ -2221,12 +2257,51 @@ async function runCopyvio(){
  CV_RUN.add(key);delete CV_ERR[key];renderModal();
  try{
   const r=await fetch('/api/copyvio',{method:'POST',headers:{'Content-Type':'application/json'},
-   body:JSON.stringify({contest:CID,participant:m.user,article:m.title,host:m.host})});
+   body:JSON.stringify({contest:CID,participant:m.user,article:m.title,host:m.host,created:!!m.created})});
   const d=await r.json();
   if(!r.ok||d.error)CV_ERR[key]=d.error||('HTTP '+r.status);
   else{COPYVIO[key]=d.result;CV_FRAME.add(key)}
  }catch(e){CV_ERR[key]=String(e.message||e)}
  CV_RUN.delete(key);renderModal();render();
+}
+let CV_BULK={run:false,stop:false,done:0,total:0,fail:0,stopped:false};
+function cvBulkRender(){
+ const el=document.getElementById('cvbulk');if(!el)return;
+ const b=CV_BULK,left=b.total-b.done;
+ el.innerHTML='<div style="display:flex;gap:8px;align-items:center;justify-content:flex-end;flex-wrap:wrap">'
+  +'<label class="hint" style="display:flex;gap:4px;align-items:center">'+esc(T.cv_bulk_top_a)+' <input type="number" id="cvtop" min="1" max="100" value="20" style="width:56px" '+(b.run?'disabled ':'')+'> '+esc(T.cv_bulk_top_b)+'</label>'
+  +(b.run?'<button class="btn-s" onclick="CV_BULK.stop=true">'+esc(T.cv_bulk_stop)+'</button>'
+         :'<button class="btn-s" title="'+esc(T.tip_cv_bulk)+'" onclick="runCvBulk()">'+esc(T.cv_bulk)+'</button>')+'</div>'
+  +(b.total?'<div class="hint mono" role="status" aria-live="polite" style="margin-top:4px;text-align:right">'+(b.run?esc(T.cv_bulk_run):esc(T.cv_bulk_done))+': '+b.done+' / '+b.total+(b.fail?' · '+esc(T.cv_bulk_fail)+': '+b.fail:'')+(b.run&&left>0?' · '+esc(T.cv_bulk_eta.replace('{m}',Math.max(1,Math.round(left*25/60)))):'')+'</div>':'')
+  +(b.stopped?'<div class="hint" style="margin-top:4px;text-align:right;color:var(--cdx-destr-text)">'+esc(T.cv_bulk_quota)+'</div>':'');
+}
+async function runCvBulk(){
+ if(CV_BULK.run)return;
+ const n=Math.max(1,Math.min(100,parseInt((document.getElementById('cvtop')||{}).value)||20));
+ CV_BULK={run:true,stop:false,done:0,total:0,fail:0,stopped:false};
+ cvBulkRender();
+ let top;
+ try{
+  const r=await fetch('/api/copyvio_top?contest='+encodeURIComponent(CID)+'&n='+n);
+  top=await r.json();
+  if(!r.ok||top.error)throw new Error(top.error||('HTTP '+r.status));
+ }catch(e){CV_BULK.run=false;CV_BULK.fail=1;cvBulkRender();return}
+ const todo=[...top.created,...top.expanded].filter(a=>!COPYVIO[a.participant+'||'+a.title]);
+ CV_BULK.total=todo.length;cvBulkRender();
+ let streak=0;
+ for(const a of todo){
+  if(CV_BULK.stop)break;
+  try{
+   const r=await fetch('/api/copyvio',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({contest:CID,participant:a.participant,article:a.title,host:a.host,created:a.created})});
+   const d=await r.json();
+   if(!r.ok||d.error){CV_BULK.fail++;streak++}else{COPYVIO[a.participant+'||'+a.title]=d.result;streak=0}
+  }catch(e){CV_BULK.fail++;streak++}
+  CV_BULK.done++;
+  if(streak>=3){CV_BULK.stopped=true;break}
+  if(CV_BULK.done%3===0){cvBulkRender();render()}
+ }
+ CV_BULK.run=false;cvBulkRender();render();
 }
 function aiChip(user,title,big){
  const a=AISIGNS[user+'||'+title];if(!a||a.level==='none')return '';
@@ -2436,6 +2511,7 @@ function leftHtml(ex){
   else{
    const lv=cvLevel(c.confidence);
    h+='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+cvChip(m.user,m.title,true)+'<span class="hint">'+esc(T['cv_lvl_'+(lv==='n'?'none':(lv==='p'?'possible':'suspected'))])+'</span></div>';
+   if(c.scope==='added')h+='<div class="hint" style="margin-top:4px">'+esc(T.cv_added_note.replace('{full}',Math.round(c.full*100)).replace('{base}',Math.round(c.base*100)).replace('{own}',Math.round(c.confidence*100)))+'</div>';
    if(c.url)h+='<div class="hint" style="margin-top:4px;word-break:break-all">'+esc(T.cv_best)+': <a class="wl" target="_blank" rel="noopener" href="'+esc(c.url)+'">'+esc(c.url)+'</a></div>';
    h+='<div class="hint">'+esc(T.cv_checked)+': '+esc(c.checked||'')+(c.by?' · '+esc(c.by):'')+'</div>';
   }
@@ -2774,7 +2850,7 @@ function render(){
  el.querySelectorAll('.art-filt-btn').forEach(b=>{b.onclick=function(){setArtFilter(this.dataset.f)}});
  el.querySelectorAll('.rev-filt-btn').forEach(b=>{b.onclick=function(){setRevFilter(this.dataset.f)}});
  document.getElementById('csvlink').href='/export/'+CID+'.csv?quant='+(QUANT?1:0)+'&qual='+(QUAL?1:0)+(SORT_KEY?'&sort='+SORT_KEY:'');
- renderLoad();renderStatusBox();renderPatrolBox();aiBulkRender();trBulkRender();
+ renderLoad();renderStatusBox();renderPatrolBox();aiBulkRender();cvBulkRender();trBulkRender();
  renderModal();
 }
 window.addEventListener('DOMContentLoaded',()=>{render();if(AUTORUN&&!IS_JURY&&CONTEST)runCheck()});
@@ -3000,7 +3076,7 @@ ANALYSIS_TPL = """
    {% endif %}
   </div>
   <div id="runbar" style="margin-top:6px"></div>
-  {% if me.role=='admin' %}<div id="aibulk" style="margin-top:8px"></div><div id="trbulk" style="margin-top:8px"></div>{% endif %}
+  {% if me.role=='admin' %}<div id="aibulk" style="margin-top:8px"></div><div id="cvbulk" style="margin-top:8px"></div><div id="trbulk" style="margin-top:8px"></div>{% endif %}
  </div>
 </div>
 <div id="statusbox" class="card" style="display:none"></div>
@@ -3940,27 +4016,81 @@ _CV_HOST = re.compile(r"^([a-z][a-z0-9\-]*)\.(wikipedia|wikisource|wikibooks|wik
 _CV_LOCK = threading.Lock()  # Copyvios обробляє запити по черзі: паралельні лише сповільнюють
 
 def get_copyvio(cid):
-    """Збережені результати перевірки: {"учасник||стаття": {confidence, url, violation, checked, by}}."""
-    return {f"{r['participant']}||{r['article']}": {"confidence": r["confidence"], "url": r["url"],
-                                                    "violation": r["violation"], "checked": r["checked"],
-                                                    "by": r["by_name"]}
-            for r in db().execute("SELECT * FROM article_copyvio WHERE contest_id=?", (cid,))}
+    """Збережені результати: {"учасник||стаття": {confidence, url, violation, checked, by, scope, full, base}}."""
+    out = {}
+    for r in db().execute("SELECT * FROM article_copyvio WHERE contest_id=?", (cid,)):
+        try:
+            ex = json.loads(r["extra"] or "{}")
+        except ValueError:
+            ex = {}
+        out[f"{r['participant']}||{r['article']}"] = {
+            "confidence": r["confidence"], "url": r["url"], "violation": r["violation"],
+            "checked": r["checked"], "by": r["by_name"], **ex}
+    return out
 
-def copyvios_fetch(host, title):
-    """Повна перевірка сторінки через API Copyvios (пошукова система + посилання зі статті)."""
-    m = _CV_HOST.match(host or "")
-    if not m:
-        raise ValueError("unsupported project")
-    q = urllib.parse.urlencode({"version": "1", "action": "search", "project": m.group(2), "lang": m.group(1),
-                                "title": title, "use_engine": "1", "use_links": "1", "detail": "0"})
-    req = urllib.request.Request(f"{CV_API}?{q}", headers={"User-Agent": CV_UA})
+def _cv_level(conf):
+    return "suspected" if conf >= 0.75 else ("possible" if conf >= 0.4 else "none")
+
+def _cv_get(params):
+    """Запит до API Copyvios; повертає розібраний JSON або кидає RuntimeError."""
+    req = urllib.request.Request(f"{CV_API}?{urllib.parse.urlencode(params)}", headers={"User-Agent": CV_UA})
     with urllib.request.urlopen(req, timeout=150) as resp:
         d = json.loads(resp.read().decode("utf-8"))
     if d.get("status") != "ok":
         raise RuntimeError(((d.get("error") or {}).get("info")) or "Copyvios error")
+    return d
+
+def copyvios_fetch(host, title, oldid=None):
+    """Повна перевірка сторінки (або конкретної версії) через API Copyvios: пошукова система + посилання зі статті."""
+    m = _CV_HOST.match(host or "")
+    if not m:
+        raise ValueError("unsupported project")
+    prm = {"version": "1", "action": "search", "project": m.group(2), "lang": m.group(1),
+           "use_engine": "1", "use_links": "1", "detail": "0"}
+    prm.update({"oldid": str(oldid)} if oldid else {"title": title})
+    d = _cv_get(prm)
     best = d.get("best") or {}
     return {"confidence": float(best.get("confidence") or 0.0), "url": best.get("url") or "",
             "violation": best.get("violation") or "none"}
+
+def copyvios_compare(host, url, oldid):
+    """Порівняння версії сторінки з відомим джерелом (без пошукової системи: ліміт запитів не витрачається)."""
+    m = _CV_HOST.match(host or "")
+    if not m:
+        raise ValueError("unsupported project")
+    d = _cv_get({"version": "1", "action": "compare", "project": m.group(2), "lang": m.group(1),
+                 "oldid": str(oldid), "url": url, "detail": "0"})
+    return float((d.get("best") or {}).get("confidence") or 0.0)
+
+def cv_revisions(host, title, start, end):
+    """(версія до початку кампанії або None, остання версія в межах кампанії)."""
+    base = {"action": "query", "format": "json", "formatversion": "2", "redirects": "1", "titles": title,
+            "prop": "revisions", "rvlimit": "1", "rvdir": "older", "rvprop": "ids"}
+
+    def one(extra):
+        d = _wp_api(host, {**base, **extra})
+        pg = (d.get("query", {}).get("pages") or [{}])[0]
+        if pg.get("missing"):
+            raise RuntimeError("page not found")
+        revs = pg.get("revisions") or []
+        return revs[0]["revid"] if revs else None
+    b = one({"rvstart": f"{start}T00:00:00Z"}) if start else None
+    e = None
+    if end and end < time.strftime("%Y-%m-%d"):
+        e = one({"rvstart": f"{end}T23:59:59Z"})
+    return b, (e or one({}))
+
+def copyvios_fetch_added(host, title, start, end):
+    """Оцінка копівіо саме в доповненнях. Copyvios не приймає довільний текст, тому: пошук за версією на кінець кампанії,
+    потім порівняння версії до кампанії з тим самим джерелом. Приріст збігу й відносять на доповнення."""
+    base_rev, end_rev = cv_revisions(host, title, start, end)
+    cur = copyvios_fetch(host, title, oldid=end_rev)
+    full, base = cur["confidence"], 0.0
+    if base_rev and cur["url"] and full > 0:
+        base = copyvios_compare(host, cur["url"], base_rev)
+    own = round(max(0.0, full - base), 4)
+    return {"confidence": own, "url": cur["url"], "violation": _cv_level(own),
+            "scope": "added", "full": round(full, 4), "base": round(base, 4)}
 
 @app.route("/api/copyvio", methods=["POST"])
 @login_required
@@ -3975,16 +4105,47 @@ def api_copyvio():
         return jsonify(error="bad request"), 400
     try:
         with _CV_LOCK:
-            res = copyvios_fetch(d.get("host"), article)
+            if d.get("created") is False:   # доповнена стаття: лише доповнення авторів у межах кампанії
+                res = copyvios_fetch_added(d.get("host"), article, contest.get("start"), contest.get("end"))
+            else:
+                res = copyvios_fetch(d.get("host"), article)
     except Exception as e:  # мережа, ліміти Copyvios, невідомий проєкт
         return jsonify(error=str(e)[:300]), 502
     res["checked"] = time.strftime("%Y-%m-%d %H:%M")
     res["by"] = session["user"]["name"]
-    db().execute("INSERT OR REPLACE INTO article_copyvio VALUES(?,?,?,?,?,?,?,?)",
+    extra = {k: res[k] for k in ("scope", "full", "base") if k in res}
+    db().execute("INSERT OR REPLACE INTO article_copyvio(contest_id, participant, article, confidence, url, "
+                 "violation, checked, by_name, extra) VALUES(?,?,?,?,?,?,?,?,?)",
                  (cid, participant, article, res["confidence"], res["url"], res["violation"],
-                  res["checked"], res["by"]))
+                  res["checked"], res["by"], json.dumps(extra)))
     db().commit()
     return jsonify(ok=True, result=res)
+
+@app.route("/api/copyvio_top")
+@login_required
+def api_copyvio_top():
+    """Найкращі за балами журі статті для вибіркової перевірки на плагіат: n нових і n доповнених."""
+    cid = request.args.get("contest", "")
+    if not cid or not contest_access(cid):
+        return jsonify(error="forbidden"), 403
+    contest = next((c for c in get_contests() if c["id"] == cid), None)
+    if not contest:
+        return jsonify(error="not found"), 404
+    try:
+        n = max(1, min(100, int(request.args.get("n", 20))))
+    except ValueError:
+        n = 20
+    arts, _ = xl_collect(cid, contest, T[lang()])
+    ranked = [a for a in arts if a["counted"] and a["avg"] is not None]
+    ranked.sort(key=lambda a: (-a["avg"], -a["bytes"], a["title"]))
+    out = {"created": [], "expanded": []}
+    for a in ranked:
+        k = "created" if a["created"] else "expanded"
+        if len(out[k]) < n:
+            host = re.match(r"https://([^/]+)/", a["url"])
+            out[k].append({"participant": a["user"], "title": a["title"], "host": host.group(1) if host else "",
+                           "avg": a["avg"], "created": a["created"]})
+    return jsonify(out)
 
 # ── Ознаки ШІ-тексту та перевірка джерел ─────────────────────
 # Автоматичні детектори ШІ ненадійні (так вважає й WikiProject AI Cleanup), тому шукаємо лише
