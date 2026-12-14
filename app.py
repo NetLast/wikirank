@@ -1316,7 +1316,13 @@ function sleep(ms){return new Promise(res=>setTimeout(res,ms))}
 async function mw(api,params,tries){
  tries=tries||0;
  const p=new URLSearchParams({format:'json',origin:'*',...params});
- const r=await fetch(api+'?'+p);
+ // довгі запити (50 українських назв у titles) перевищують ліміт довжини адреси, тож їх надсилаємо через POST
+ // (параметр origin для POST має лишитися в адресі)
+ let r;
+ if(p.toString().length>1800){
+  const body=new URLSearchParams({format:'json',...params});
+  r=await fetch(api+'?origin=*',{method:'POST',body});
+ }else r=await fetch(api+'?'+p);
  if(r.status===429||r.status===503){
   if(tries>=6)throw new Error('HTTP '+r.status+' (ліміт запитів вікі, спроби вичерпано)');
   const ra=parseFloat(r.headers.get('Retry-After'))||0;
@@ -2080,29 +2086,29 @@ async function runPatrol(){
  try{
   await Promise.all([worker(),worker(),worker(),worker()]);
   // Автопатруль у журнал патрулювання MediaWiki НЕ записується (T184485), тому визначаємо за правом autopatrol автора
-  const autoUsers=[],flagged={},flgHosts=[];let autoFailed=false;
+  const autoUsers=[],flagged={},flgHosts=[];let autoFailed=false,autoErr='';
   // поточний стан FlaggedRevs: чи є в статті стабільна (перевірена) версія і чи є зміни в очікуванні
   for(const pr of projects){
    try{
     const ts=keys.filter(k=>arts.get(k).host===pr.host).map(k=>arts.get(k).title);
     let ok=true;
-    for(let i=0;i<ts.length&&ok;i+=50){
-     const d=await mw(pr.api,{action:'query',prop:'flagged',titles:ts.slice(i,i+50).join('|'),formatversion:'2'});
+    for(let i=0;i<ts.length&&ok;i+=25){
+     const d=await mw(pr.api,{action:'query',prop:'flagged',titles:ts.slice(i,i+25).join('|'),formatversion:'2'});
      if(d.warnings&&JSON.stringify(d.warnings).indexOf('flagged')>=0){ok=false;break}
      const nm={};(d.query?.normalized||[]).forEach(n=>{nm[n.to]=n.from});
      (d.query?.pages||[]).forEach(pg=>{const t=nm[pg.title]||pg.title;
       if(pg.flagged&&pg.flagged.stable_revid)flagged[pr.host+'::'+t]=pg.flagged.pending_since?2:1});
     }
     if(ok)flgHosts.push(pr.host);
-   }catch(e){autoFailed=true}
+   }catch(e){autoFailed=true;autoErr=autoErr||(pr.host+': '+String(e.message||e))}
    try{
     for(let i=0;i<CONTEST.participants.length;i+=50){
      const d=await mw(pr.api,{action:'query',list:'users',ususers:CONTEST.participants.slice(i,i+50).join('|'),usprop:'rights'});
      (d.query?.users||[]).forEach(u=>{if((u.rights||[]).indexOf('autopatrol')>=0||(u.rights||[]).indexOf('autoreview')>=0)autoUsers.push(pr.host+'::'+normU(u.name))});
     }
-   }catch(e){autoFailed=true}
+   }catch(e){autoFailed=true;autoErr=autoErr||(pr.host+': '+String(e.message||e))}
   }
-  PATROL={articles:out,autoUsers,flagged,flgHosts,autoFailed,updated:Math.floor(Date.now()/1000),deadline:endD||'',failed,total:keys.length};
+  PATROL={articles:out,autoUsers,flagged,flgHosts,autoFailed,autoErr,updated:Math.floor(Date.now()/1000),deadline:endD||'',failed,total:keys.length};
   await fetch('/api/patrol/'+CID,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(PATROL)});
   msg.textContent='';
  }catch(e){msg.textContent='✗ '+e.message}
@@ -2143,7 +2149,7 @@ function renderPatrolBox(){
    if([...seen.keys()].some(x=>!us.has(x)&&!partSet.has(x)))a.out++});
   seen.forEach((v,n)=>{let p=byP.get(n);if(!p){p={u:v.u,all:0,own:0,auto:0};byP.set(n,p)}p.all++;if(us.has(n))p.own++;if(v.a)p.auto++});
  });
- h+=hintHelp(T.patrol_auto_h,'margin-top:8px')+(PATROL.autoFailed?'<div class="hint" style="color:var(--err)">'+esc(T.patrol_auto_fail)+'</div>':'');
+ h+=hintHelp(T.patrol_auto_h,'margin-top:8px')+(PATROL.autoFailed?'<div class="hint" style="color:var(--err)">'+esc(T.patrol_auto_fail)+(PATROL.autoErr?' ('+esc(PATROL.autoErr)+')':'')+'</div>':'');
  const total=authors.size,left=total-pat-unk,pct=total?Math.round(pat/total*100):0;
  const oOf=k=>{const [hh,...rest]=k.split('::');const p=projects.find(x=>x.host===hh);return{origin:p?p.origin:'',title:rest.join('::')}};
  h+='<div style="margin-top:10px"><div class="hint mono">'+T.patrol_patrolled+': <b>'+pat+'</b> · '+T.patrol_left+': <b>'+left+'</b> · '+T.patrol_total+': '+total+' · '+pct+'%'+(unk?' · '+T.patrol_unknown+': '+unk:'')+(late?' · '+T.patrol_late+': '+late:'')+'</div><div class="pbar"><i style="width:'+pct+'%"></i></div>'
@@ -2849,7 +2855,7 @@ function render(){
  const nc=el.querySelector('.carousel');if(nc&&keepScroll)nc.scrollLeft=keepScroll;
  el.querySelectorAll('.art-filt-btn').forEach(b=>{b.onclick=function(){setArtFilter(this.dataset.f)}});
  el.querySelectorAll('.rev-filt-btn').forEach(b=>{b.onclick=function(){setRevFilter(this.dataset.f)}});
- document.getElementById('csvlink').href='/export/'+CID+'.csv?quant='+(QUANT?1:0)+'&qual='+(QUAL?1:0)+(SORT_KEY?'&sort='+SORT_KEY:'');
+ const cl=document.getElementById('csvlink');if(cl)cl.href='/export/'+CID+'.csv?quant='+(QUANT?1:0)+'&qual='+(QUAL?1:0)+(SORT_KEY?'&sort='+SORT_KEY:'');
  renderLoad();renderStatusBox();renderPatrolBox();aiBulkRender();cvBulkRender();trBulkRender();
  renderModal();
 }
@@ -3065,10 +3071,9 @@ ANALYSIS_TPL = """
  {% endif %}
  <div style="margin-left:auto;text-align:right;min-width:280px">
   <div style="display:flex;gap:8px;justify-content:flex-end">
-   <a id="csvlink" title="{{t.tip_export}}" class="btn-s" style="text-decoration:none;padding:8px 14px" href="/export/{{cid}}.csv?quant=1&qual=0">{{t.export}}</a>
+   {% if me.role!='admin' %}<a id="csvlink" title="{{t.tip_export}}" class="btn-s" style="text-decoration:none;padding:8px 14px" href="/export/{{cid}}.csv?quant=1&qual=0">{{t.export}}</a>{% endif %}
    
    {% if me.role=='admin' %}
-   <a id="scorescsv" title="{{t.tip_scores_csv}}" class="btn-s" style="text-decoration:none;padding:8px 14px" href="/export/{{cid}}/scores.csv">{{t.scores_csv}}</a>
    <a id="xlsxbtn" title="{{t.tip_xlsx}}" class="btn-s" style="text-decoration:none;padding:8px 14px" href="/export/{{cid}}/results.xlsx">{{t.xlsx_btn}}</a>
    <button id="runbtn" class="btn-p" title="{{t.tip_check}}" onclick="runCheck()">{{t.check}}</button>
    {% else %}
@@ -4656,7 +4661,7 @@ def xl_collect(cid, contest, t):
         a["src"] = "; ".join(f"{param} = {disp[k]}" for k in ks)
     return arts, [(k, disp[k]) for k in order]
 
-def build_results_xlsx(contest, arts, noms, t):
+def build_results_xlsx(contest, arts, noms, t, extra=None, l="uk"):
     """Книга XLSX: усі статті, загальна категорія, топи, спецномінації та два рейтинги учасників.
     Конкурсні бали й підсумки — живі формули Excel (разом із кешованими значеннями для переглядачів)."""
     import xlsxwriter
@@ -4814,8 +4819,123 @@ def build_results_xlsx(contest, arts, noms, t):
 
     fill_rank(ws_rp, lambda u, d: (-round(d[2], 6), u))
     fill_rank(ws_rc, lambda u, d: (-(d[0] + d[1]), u))
+    _xl_extra_sheets(wb, used, ordered, extra or {}, l, (f_hdr, f_url, f_int), (yes, no))
     wb.close()
     return buf.getvalue()
+
+
+_XEX = {
+    "uk": dict(cv="Копівіо", ai="Ознаки ШІ", tr="Переклади",
+               cvh=["Учасник", "Стаття", "Тип", "Що перевірено", "Збіг, %", "Висновок", "Джерело", "Перевірив", "Дата"],
+               aih=["Учасник", "Стаття", "Тип", "Рівень", "Знайдені ознаки", "Мертвих посилань", "Недійсні DOI/ISBN", "Перевірив", "Дата"],
+               trh=["Учасник", "Стаття", "Тип", "Номінація", "UA, байт", "EN", "EN, байт", "RU", "RU, байт",
+                    "Переклад підтверджено", "Мова оригіналу", "Підстава", "Достовірність", "Дата створення"],
+               lv={"suspected": "ймовірний плагіат", "possible": "можливий збіг", "none": "збігів немає"},
+               al={"signs": "є ознаки", "check": "варто перевірити", "none": "ознак немає"},
+               scope={"added": "лише внесок у кампанії", "full": "вся стаття"},
+               ev={"tag": "тег", "template": "шаблон", "comment": "коментар"},
+               cf={"high": "висока", "mid": "середня", "none": "немає"},
+               kind=("створено", "доповнено")),
+    "en": dict(cv="Copyvios", ai="AI signs", tr="Translations",
+               cvh=["Participant", "Article", "Type", "Checked", "Match, %", "Verdict", "Source", "Checked by", "Date"],
+               aih=["Participant", "Article", "Type", "Level", "Signs found", "Dead links", "Invalid DOI/ISBN", "Checked by", "Date"],
+               trh=["Participant", "Article", "Type", "Nomination", "UA, bytes", "EN", "EN, bytes", "RU", "RU, bytes",
+                    "Translation confirmed", "Source language", "Evidence", "Confidence", "Created"],
+               lv={"suspected": "suspected", "possible": "possible match", "none": "no match"},
+               al={"signs": "signs found", "check": "worth checking", "none": "no signs"},
+               scope={"added": "campaign contribution only", "full": "whole article"},
+               ev={"tag": "tag", "template": "template", "comment": "comment"},
+               cf={"high": "high", "mid": "medium", "none": "none"},
+               kind=("created", "expanded")),
+    "pl": dict(cv="Copyvios", ai="Ślady AI", tr="Tłumaczenia",
+               cvh=["Uczestnik", "Artykuł", "Typ", "Sprawdzono", "Zgodność, %", "Wniosek", "Źródło", "Sprawdził", "Data"],
+               aih=["Uczestnik", "Artykuł", "Typ", "Poziom", "Znalezione ślady", "Martwe linki", "Błędne DOI/ISBN", "Sprawdził", "Data"],
+               trh=["Uczestnik", "Artykuł", "Typ", "Nominacja", "UA, bajty", "EN", "EN, bajty", "RU", "RU, bajty",
+                    "Tłumaczenie potwierdzone", "Język oryginału", "Podstawa", "Wiarygodność", "Utworzono"],
+               lv={"suspected": "podejrzenie", "possible": "możliwa zgodność", "none": "brak zgodności"},
+               al={"signs": "są ślady", "check": "warto sprawdzić", "none": "brak śladów"},
+               scope={"added": "tylko wkład w kampanii", "full": "cały artykuł"},
+               ev={"tag": "znacznik", "template": "szablon", "comment": "komentarz"},
+               cf={"high": "wysoka", "mid": "średnia", "none": "brak"},
+               kind=("utworzony", "rozbudowany")),
+}
+
+
+def _xl_extra_sheets(wb, used, ordered, extra, l, fm, yn):
+    """Додаткові аркуші єдиного експорту: Копівіо, Ознаки ШІ, Переклади (лише якщо за ними є збережені дані)."""
+    X = _XEX.get(l) or _XEX["uk"]
+    f_hdr, f_url, f_int = fm
+    cv, ai, tr = extra.get("cv") or {}, extra.get("ai") or {}, extra.get("tr") or {}
+    kind = lambda a: X["kind"][0] if a["created"] else X["kind"][1]
+
+    def sheet(name, head, widths):
+        ws = wb.add_worksheet(_xl_sheet_name(name, used))
+        ws.write_row(0, 0, head, f_hdr)
+        for c, w in enumerate(widths):
+            ws.set_column(c, c, w)
+        ws.freeze_panes(1, 2)
+        return ws
+
+    def put_url(ws, r, c, url):
+        if url and re.match(r"https?://", str(url)) and len(str(url)) < 2000:
+            ws.write_url(r, c, str(url), f_url, _xl_txt(url, 250))
+        else:
+            ws.write_string(r, c, _xl_txt(url or ""))
+
+    rows = [(a, cv.get(f"{a['user']}||{a['title']}")) for a in ordered]
+    rows = [(a, d) for a, d in rows if d]
+    if rows:
+        ws = sheet(X["cv"], X["cvh"], [22, 40, 12, 22, 10, 20, 50, 20, 12])
+        for i, (a, d) in enumerate(rows, 1):
+            conf = float(d.get("confidence") or 0)
+            ws.write_string(i, 0, _xl_txt(a["user"]))
+            ws.write_string(i, 1, _xl_txt(a["title"]))
+            ws.write_string(i, 2, kind(a))
+            ws.write_string(i, 3, X["scope"].get(d.get("scope") or "full", ""))
+            ws.write_number(i, 4, round(conf * 100, 1))
+            ws.write_string(i, 5, X["lv"][_cv_level(conf)])
+            put_url(ws, i, 6, d.get("url"))
+            ws.write_string(i, 7, _xl_txt(d.get("by")))
+            ws.write_string(i, 8, _xl_txt(d.get("checked")))
+    rows = [(a, ai.get(f"{a['user']}||{a['title']}")) for a in ordered]
+    rows = [(a, d) for a, d in rows if d]
+    if rows:
+        ws = sheet(X["ai"], X["aih"], [22, 40, 12, 18, 60, 16, 24, 20, 12])
+        for i, (a, d) in enumerate(rows, 1):
+            fnd = "; ".join(f"{f.get('code')} ×{f.get('count')}" + (" (!)" if f.get("severity") == "strong" else "")
+                            for f in d.get("findings") or [])
+            ids = "; ".join(f"{x.get('kind')} {x.get('value')}" for x in d.get("ids") or [])
+            ws.write_string(i, 0, _xl_txt(a["user"]))
+            ws.write_string(i, 1, _xl_txt(a["title"]))
+            ws.write_string(i, 2, kind(a))
+            ws.write_string(i, 3, X["al"].get(d.get("level"), ""))
+            ws.write_string(i, 4, _xl_txt(fnd))
+            ws.write_number(i, 5, len((d.get("links") or {}).get("dead") or []))
+            ws.write_string(i, 6, _xl_txt(ids))
+            ws.write_string(i, 7, _xl_txt(d.get("by")))
+            ws.write_string(i, 8, _xl_txt(d.get("checked")))
+    rows = [(a, tr.get((a["user"], a["title"]))) for a in ordered]
+    rows = [(a, d) for a, d in rows if d]
+    if rows:
+        ws = sheet(X["tr"], X["trh"], [22, 40, 12, 28, 11, 30, 11, 30, 11, 14, 12, 14, 14, 13])
+        for i, (a, d) in enumerate(rows, 1):
+            en, ru = d.get("en") or {}, d.get("ru") or {}
+            ws.write_string(i, 0, _xl_txt(a["user"]))
+            ws.write_string(i, 1, _xl_txt(a["title"]))
+            ws.write_string(i, 2, kind(a))
+            ws.write_string(i, 3, _xl_txt(a.get("nom_txt", "")))
+            ws.write_number(i, 4, (d.get("uk") or {}).get("bytes") or 0, f_int)
+            for c, o in ((5, en), (7, ru)):
+                if o.get("url"):
+                    ws.write_url(i, c, o["url"], f_url, _xl_txt(o.get("title"), 250))
+                    ws.write_number(i, c + 1, o.get("bytes") or 0, f_int)
+            ws.write_string(i, 9, yn[0] if d.get("translated") else yn[1])
+            ws.write_string(i, 10, _xl_txt(d.get("src_lang") if d.get("translated") else ""))
+            evs = "; ".join(f"{X['ev'].get(e.get('kind'), e.get('kind'))}: {e.get('detail')}"
+                            for e in (d.get("evidence") or []) if isinstance(e, dict))
+            ws.write_string(i, 11, _xl_txt(evs, 1000))
+            ws.write_string(i, 12, X["cf"].get(d.get("confidence"), ""))
+            ws.write_string(i, 13, _xl_txt(((d.get("first") or {}).get("ts") or "")[:10]))
 
 @app.route("/export/<cid>/results.xlsx")
 @admin_required
@@ -4836,7 +4956,8 @@ def export_results_xlsx(cid):
     if not arts:
         return page(t["xlsx_nodata"], 409)
     try:
-        data = build_results_xlsx(contest, arts, noms, t)
+        data = build_results_xlsx(contest, arts, noms, t,
+                                  {"cv": get_copyvio(cid), "ai": get_aisigns(cid), "tr": get_trans(cid)}, lang())
     except ImportError:
         return page(t["xlsx_missing"], 501)
     safe = re.sub(r"[^A-Za-z0-9_\-]", "", re.sub(r"\s+", "_", contest["name"])) or "contest"
