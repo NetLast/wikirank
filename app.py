@@ -916,6 +916,29 @@ ai_bulk='Sprawdź wszystkie pod kątem AI',
     ai_nolinks_note='Linków nie sprawdzano (tryb szybki). Naciśnij „Sprawdź ponownie”, aby sprawdzić także je.',
     excl_p4="Podejrzenie tekstu AI"),
 }
+_TALK = {
+ 'uk': dict(tab_talk="Обговорення", tip_tab_talk="Сторінка обговорення статті та чернетка повідомлення автору",
+    talk_missing="Сторінки обговорення ще немає.", talk_err="Не вдалося завантажити обговорення",
+    talk_open="Відкрити обговорення", talk_new="Нова тема на сторінці обговорення",
+    talk_msg_h="Повідомлення автору", copy_done="Скопійовано",
+    talk_msg_hint="Чернетка складена зі знайдених перевірок (посилання, ISBN/DOI, копівіо, ознаки ШІ). Відредагуйте її, натисніть «Копіювати», потім «Нова тема на сторінці обговорення» і вставте текст. Публікуєте ви самі зі свого облікового запису: інструмент нічого не надсилає у Вікіпедію.",
+    talk_copy="Копіювати"),
+ 'en': dict(tab_talk="Talk page", tip_tab_talk="The article's talk page and a draft message to the author",
+    talk_missing="There is no talk page yet.", talk_err="Could not load the talk page",
+    talk_open="Open talk page", talk_new="New topic on the talk page",
+    talk_msg_h="Message to the author", copy_done="Copied",
+    talk_msg_hint="The draft is built from the checks found (links, ISBN/DOI, copyvio, AI signs). Edit it, press “Copy”, then “New topic on the talk page” and paste the text. You publish it yourself from your own account: the tool sends nothing to Wikipedia.",
+    talk_copy="Copy"),
+ 'pl': dict(tab_talk="Dyskusja", tip_tab_talk="Strona dyskusji artykułu i szkic wiadomości do autora",
+    talk_missing="Strona dyskusji jeszcze nie istnieje.", talk_err="Nie udało się wczytać dyskusji",
+    talk_open="Otwórz dyskusję", talk_new="Nowy temat na stronie dyskusji",
+    talk_msg_h="Wiadomość do autora", copy_done="Skopiowano",
+    talk_msg_hint="Szkic powstaje ze znalezionych kontroli (linki, ISBN/DOI, copyvio, ślady AI). Edytuj go, kliknij „Kopiuj”, potem „Nowy temat na stronie dyskusji” i wklej tekst. Publikujesz sam ze swojego konta: narzędzie niczego nie wysyła do Wikipedii.",
+    talk_copy="Kopiuj"),
+}
+for _l, _d in _TALK.items():
+    T[_l].update(_d)
+
 for _l, _d in _AIS.items():
     T[_l].update(_d)
 
@@ -1815,7 +1838,75 @@ let ART_FILTER='all'; // 'all' | 'created' | 'expanded'
 let REV_FILTER='all'; // 'all' | 'todo' | 'done' | 'mine'
 let CUR_LIST=[];      // поточний відфільтрований список статей відкритого учасника
 let SCROLL_RESET=false;
-let MTAB='article';   // 'article' | 'history' | 'copyvio' | 'ai'
+let MTAB='article';   // 'article' | 'history' | 'copyvio' | 'ai' | 'talk'
+const TALK_CACHE={},TALK_DRAFT={},NS_TALK={};
+const TT={
+ uk:{subj:'Пропозиції щодо покращення статті',hi:'Вітаю, [[Користувач:{u}|{u}]]! Дякую за участь у конкурсі «{c}».',
+  intro:'Під час перевірки журі помітило, що статтю можна покращити:',dead:'Не відкриваються такі посилання (перевірте їх або замініть на робочі чи архівні):',
+  ids:'Можливо, некоректні ідентифікатори:',cv:'Частина тексту схожа на зовнішнє джерело ({n}%): {url}. Будь ласка, переформулюйте її власними словами або позначте як цитату.',
+  ai:'У тексті є фрагменти, типові для автоматично згенерованого тексту (службові позначки, параметри відстеження у посиланнях тощо). Будь ласка, перегляньте їх.',
+  none:'* …',end:'Дякую за вашу працю!'},
+ en:{subj:'Suggestions for improving the article',hi:'Hello, [[User:{u}|{u}]]! Thank you for taking part in “{c}”.',
+  intro:'During the jury review we noticed that the article could be improved:',dead:'These links do not open (please check them or replace them with working or archived ones):',
+  ids:'These identifiers may be incorrect:',cv:'Part of the text is similar to an external source ({n}%): {url}. Please rephrase it in your own words or mark it as a quotation.',
+  ai:'The text contains fragments typical of automatically generated text (service markers, tracking parameters in links, etc.). Please review them.',
+  none:'* …',end:'Thank you for your work!'}
+};
+function draftFor(m){
+ const L=/^uk\\./.test(m.host)?'uk':'en',X=TT[L],k=m.user+'||'+m.title,a=AISIGNS[k],c=COPYVIO[k];
+ let o=X.hi.replace(/\\{u\\}/g,m.user).replace('{c}',(typeof CONTEST!=='undefined'&&CONTEST.name)||'')+'\\n\\n'+X.intro+'\\n';
+ let n=0;
+ const dead=(a&&a.links&&a.links.dead)||[];
+ if(dead.length){n++;o+='* '+X.dead+'\\n';dead.slice(0,10).forEach(d=>{let u=String(d.url||'');if(u.length>220)u=u.slice(0,220)+'…';o+='** '+u+(d.reason?' ('+d.reason+')':'')+'\\n'})}
+ const ids=(a&&a.ids)||[];
+ if(ids.length){n++;o+='* '+X.ids+' '+ids.map(i=>i.kind+' '+i.value).join(', ')+'\\n'}
+ if(c&&c.confidence>=0.4&&c.url){n++;o+='* '+X.cv.replace('{n}',Math.round(c.confidence*100)).replace('{url}',c.url)+'\\n'}
+ if(a&&(a.findings||[]).some(f=>f.severity==='strong')){n++;o+='* '+X.ai+'\\n'}
+ if(!n)o+=X.none+'\\n';
+ return {subject:X.subj,text:o+'\\n'+X.end+' ~~~~'};
+}
+async function ensureTalk(){
+ if(!MODAL)return;
+ const m=MODAL,key=m.host+'::'+m.title;
+ if(TALK_CACHE[key]||LEFT_PENDING.has('t'+key))return;
+ LEFT_PENDING.add('t'+key);
+ const api=m.origin+'/w/api.php';
+ let r={};
+ try{
+  if(!NS_TALK[m.host]){const d=await mw(api,{action:'query',meta:'siteinfo',siprop:'namespaces'});NS_TALK[m.host]=(d.query.namespaces['1']||{})['*']||'Talk'}
+  const tt=NS_TALK[m.host]+':'+m.title;r.title=tt;
+  const q=await mw(api,{action:'query',titles:tt,prop:'info',formatversion:'2'});
+  const pg=(q.query.pages||[])[0]||{};
+  if(pg.missing)r.missing=true;
+  else{const d=await mw(api,{action:'parse',page:tt,prop:'text',disableeditsection:'1',disabletoc:'1',redirects:'1',formatversion:'2'});r.html=d.parse.text}
+ }catch(e){r.err=String(e.message||e);r.title=r.title||('Talk:'+m.title)}
+ TALK_CACHE[key]=r;LEFT_PENDING.delete('t'+key);
+ if(MODAL&&MODAL.title===m.title&&MODAL.host===m.host)renderModal();
+}
+function talkPane(m){
+ const key=m.host+'::'+m.title,t=TALK_CACHE[key];
+ let h='<div class="md-pane" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">';
+ if(!t){return h+'<div class="hint">'+T.loading+'</div></div>'}
+ const enc=encodeURIComponent(t.title.replace(/ /g,'_'));
+ const dr=TALK_DRAFT[key]||(TALK_DRAFT[key]=draftFor(m));
+ h+='<div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn-s" style="text-decoration:none;padding:8px 14px" target="_blank" rel="noopener" href="'+esc(m.origin+'/wiki/'+enc)+'">'+esc(T.talk_open)+'</a></div>';
+ if(t.err)h+='<div style="color:var(--cdx-destr-text)"><b>'+esc(T.talk_err)+'</b>: '+esc(t.err)+'</div>';
+ else if(t.missing)h+='<div class="hint">'+esc(T.talk_missing)+'</div>';
+ else{
+  const doc='<base href="'+m.origin+'/" target="_blank"><style>body{font:14px/1.5 sans-serif;margin:10px;color:#202122;background:#fff}dd,dl{margin-left:1.2em}img{max-width:100%}table{max-width:100%}</style>'+t.html;
+  h+='<iframe class="md-frame" style="min-height:280px;background:#fff" sandbox="allow-popups allow-popups-to-escape-sandbox" title="'+esc(t.title)+'" srcdoc="'+esc(doc)+'"></iframe>';
+ }
+ h+='<div class="lbl" style="margin:6px 0 0">'+esc(T.talk_msg_h)+'</div><div class="hint">'+esc(T.talk_msg_hint)+'</div>';
+ h+='<textarea id="talkDraft" rows="10" style="width:100%;font:13px/1.45 ui-monospace,Menlo,monospace" oninput="TALK_DRAFT[MODAL.host+\\'::\\'+MODAL.title].text=this.value">'+esc(dr.text)+'</textarea>';
+ h+='<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn-p" onclick="copyTalkDraft(this)">'+esc(T.talk_copy)+'</button>'
+  +'<a class="btn-s" style="text-decoration:none;padding:8px 14px" target="_blank" rel="noopener" href="'+esc(m.origin+'/w/index.php?title='+enc+'&action=edit&section=new&preloadtitle='+encodeURIComponent(dr.subject))+'">'+esc(T.talk_new)+'</a></div>';
+ return h+'</div>';
+}
+async function copyTalkDraft(btn){
+ const ta=document.getElementById('talkDraft');if(!ta)return;
+ try{await navigator.clipboard.writeText(ta.value)}catch(e){ta.select();try{document.execCommand('copy')}catch(e2){}}
+ const old=btn.textContent;btn.textContent=T.copy_done;setTimeout(()=>{btn.textContent=old},1500);
+}
 let COPYVIO={{cvjson|safe}};const CV_RUN=new Set(),CV_FRAME=new Set(),CV_ERR={};
 let AISIGNS={{aijson|safe}};const AI_RUN=new Set(),AI_ERR={};
 let TRDONE=new Set({{trjson|safe}});
@@ -2465,6 +2556,7 @@ async function ensureLeftData(){
  if(!MODAL)return;
  const m=MODAL,key=m.host+'::'+m.title;
  const still=()=>MODAL&&MODAL.host===m.host&&MODAL.title===m.title;
+ if(MTAB==='talk'){ensureTalk();return}
  if(MTAB==='history'&&!HIST_CACHE[key]&&!LEFT_PENDING.has('h'+key)){
   LEFT_PENDING.add('h'+key);
   try{
@@ -2502,10 +2594,12 @@ document.addEventListener('keydown',e=>{if(e.key!=='Tab'||!MODAL)return;
 function leftHtml(ex){
  const m=MODAL;
  let h='<div class="md-tabs">';
- [['article',T.tab_article,T.tip_tab_article],['history',T.tab_history,T.tip_tab_history],['copyvio',T.tab_cv,T.tip_tab_cv],['ai',T.tab_ai,T.tip_tab_ai]].forEach(x=>{
+ [['article',T.tab_article,T.tip_tab_article],['history',T.tab_history,T.tip_tab_history],['copyvio',T.tab_cv,T.tip_tab_cv],['ai',T.tab_ai,T.tip_tab_ai],['talk',T.tab_talk,T.tip_tab_talk]].forEach(x=>{
   h+='<button data-tab="'+x[0]+'" title="'+esc(x[2])+'" class="'+(MTAB===x[0]?'on':'')+'">'+esc(x[1])+'</button>'});
  h+='<a class="hint" style="margin-left:auto" target="_blank" rel="noopener" title="'+esc(T.iframe_hint)+'" href="'+esc(articleLink(m.origin,m.title))+'">'+T.open_new+'</a></div>';
- if(MTAB==='ai'){
+ if(MTAB==='talk'){
+  h+=talkPane(m);
+ }else if(MTAB==='ai'){
   h+=aiPane(m);
  }else if(MTAB==='copyvio'){
   const key=m.user+'||'+m.title,c=COPYVIO[key],run=CV_RUN.has(key),url=cvUrl(m);
@@ -2622,7 +2716,7 @@ function renderModal(){
  // ліва частина перебудовується лише при зміні статті/вкладки — щоб iframe не перезавантажувався
  const left=document.getElementById('mdLeft');
  const uk2=MODAL.user+'||'+MODAL.title;
- const lk=key+'|'+MTAB+'|'+(MTAB==='copyvio'?[COPYVIO[uk2]?COPYVIO[uk2].checked:'',CV_RUN.has(uk2)?1:0,CV_FRAME.has(uk2)?1:0,CV_ERR[uk2]||''].join(','):(MTAB==='ai'?[AISIGNS[uk2]?AISIGNS[uk2].checked:'',AI_RUN.has(uk2)?1:0,AI_ERR[uk2]||''].join(','):(MTAB==='article'?'':(HIST_CACHE[key]?'1':'0'))));
+ const lk=key+'|'+MTAB+'|'+(MTAB==='copyvio'?[COPYVIO[uk2]?COPYVIO[uk2].checked:'',CV_RUN.has(uk2)?1:0,CV_FRAME.has(uk2)?1:0,CV_ERR[uk2]||''].join(','):(MTAB==='ai'?[AISIGNS[uk2]?AISIGNS[uk2].checked:'',AI_RUN.has(uk2)?1:0,AI_ERR[uk2]||''].join(','):(MTAB==='article'?'':(MTAB==='talk'?(TALK_CACHE[key]?'1':'0'):(HIST_CACHE[key]?'1':'0')))));
  if(left.dataset.k!==lk){
   left.dataset.k=lk;left.innerHTML=leftHtml(ex);
   left.querySelectorAll('[data-tab]').forEach(b=>{b.onclick=()=>setTab(b.dataset.tab)});
