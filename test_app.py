@@ -1361,3 +1361,217 @@ class TestTranslationsXlsxLayout:
         assert ev == [] and conf == "none"
         ev, lang, conf = wr.tr_evidence({"tags": [], "comment": "Створено шляхом перекладу сторінки «[[:ru:Special:Redirect/revision/1|Х]]»"}, [], "")
         assert lang == "ru" and conf == "mid"
+
+
+class TestCvBulk:
+    def test_ui_and_i18n(self, admin):
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert 'id="cvbulk"' in html and "runCvBulk" in html
+        assert html.index('id="aibulk"') < html.index('id="cvbulk"') < html.index('id="trbulk"')
+        assert set(wr._CVB["uk"]) == set(wr._CVB["en"]) == set(wr._CVB["pl"])
+
+
+class TestCvTopAndAdded:
+    def test_levels(self):
+        assert [wr._cv_level(x) for x in (0.0, 0.39, 0.4, 0.74, 0.75)] == ["none", "none", "possible", "possible", "suspected"]
+
+    def test_added_estimate_subtracts_baseline(self, monkeypatch):
+        calls = []
+        monkeypatch.setattr(wr, "cv_revisions", lambda h, t, s, e: (100, 200))
+        def fake_fetch(host, title, oldid=None):
+            calls.append(("search", oldid))
+            return {"confidence": 0.8, "url": "https://src.example/x", "violation": "suspected"}
+        def fake_cmp(host, url, oldid):
+            calls.append(("compare", oldid, url))
+            return 0.3
+        monkeypatch.setattr(wr, "copyvios_fetch", fake_fetch)
+        monkeypatch.setattr(wr, "copyvios_compare", fake_cmp)
+        r = wr.copyvios_fetch_added("uk.wikipedia.org", "А", "2026-07-01", "2026-08-16")
+        assert calls == [("search", 200), ("compare", 100, "https://src.example/x")]
+        assert r["scope"] == "added" and r["full"] == 0.8 and r["base"] == 0.3
+        assert abs(r["confidence"] - 0.5) < 1e-9 and r["violation"] == "possible"
+
+    def test_added_old_text_only_gives_zero(self, monkeypatch):
+        monkeypatch.setattr(wr, "cv_revisions", lambda *a: (100, 200))
+        monkeypatch.setattr(wr, "copyvios_fetch", lambda h, t, oldid=None: {"confidence": 0.7, "url": "https://s/x", "violation": "possible"})
+        monkeypatch.setattr(wr, "copyvios_compare", lambda h, u, o: 0.72)
+        r = wr.copyvios_fetch_added("uk.wikipedia.org", "А", "2026-07-01", None)
+        assert r["confidence"] == 0 and r["violation"] == "none"
+
+    def test_no_baseline_revision_uses_full(self, monkeypatch):
+        monkeypatch.setattr(wr, "cv_revisions", lambda *a: (None, 200))
+        monkeypatch.setattr(wr, "copyvios_fetch", lambda h, t, oldid=None: {"confidence": 0.6, "url": "https://s/x", "violation": "possible"})
+        def boom(*a):
+            raise AssertionError("no compare without baseline")
+        monkeypatch.setattr(wr, "copyvios_compare", boom)
+        assert wr.copyvios_fetch_added("uk.wikipedia.org", "А", "2026-07-01", None)["confidence"] == 0.6
+
+    def test_route_modes_and_storage(self, admin, monkeypatch):
+        c = make_contest(admin)
+        monkeypatch.setattr(wr, "copyvios_fetch", lambda h, t, oldid=None: {"confidence": 0.2, "url": "", "violation": "none"})
+        monkeypatch.setattr(wr, "copyvios_fetch_added", lambda h, t, s, e: {
+            "confidence": 0.5, "url": "https://s/x", "violation": "possible", "scope": "added", "full": 0.8, "base": 0.3})
+        body = {"contest": c["id"], "participant": "Учасник1", "host": "uk.wikipedia.org"}
+        admin.post("/api/copyvio", json={**body, "article": "Нова", "created": True})
+        admin.post("/api/copyvio", json={**body, "article": "Дод", "created": False})
+        cv = admin.get(f"/api/state/{c['id']}").get_json()["copyvio"]
+        assert cv["Учасник1||Нова"]["confidence"] == 0.2 and "scope" not in cv["Учасник1||Нова"]
+        d = cv["Учасник1||Дод"]
+        assert d["scope"] == "added" and d["full"] == 0.8 and d["base"] == 0.3 and d["confidence"] == 0.5
+
+    def test_top_selection(self, admin):
+        c = make_contest(admin)
+        import json as _j
+        lst = [{"title": f"Н{i}", "bytes": 3000, "created": True} for i in range(1, 5)] + \
+              [{"title": f"Д{i}", "bytes": 2000, "created": False} for i in range(1, 4)]
+        with wr.app.app_context():
+            wr.db().execute("INSERT OR REPLACE INTO results(contest_id, data) VALUES(?,?)",
+                            (c["id"], _j.dumps({"Учасник1": {"bytes": 20000, "perProject": {"uk.wikipedia.org": {"list": lst}}}})))
+            scores = {"Н1": 5, "Н2": 9, "Н3": 7, "Н4": 0, "Д1": 4, "Д2": 8, "Д3": 6}
+            for title, sc in scores.items():
+                wr.db().execute("INSERT OR REPLACE INTO article_reviews VALUES(?,?,?,?)", (c["id"], "Учасник1", title, "jury1"))
+                wr.db().execute("INSERT OR REPLACE INTO article_scores VALUES(?,?,?,?,?)", (c["id"], "Учасник1", title, "jury1", sc))
+            wr.db().commit()
+        r = admin.get(f"/api/copyvio_top?contest={c['id']}&n=2").get_json()
+        assert [a["title"] for a in r["created"]] == ["Н2", "Н3"]        # Н4 має нульову оцінку: не рахується
+        assert [a["title"] for a in r["expanded"]] == ["Д2", "Д3"]
+        assert r["created"][0]["host"] == "uk.wikipedia.org" and r["created"][0]["created"] is True
+        assert admin.get("/api/copyvio_top?contest=nope").status_code in (403, 404)
+
+    def test_ui_has_top_input(self, admin):
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert 'id="cvtop"' in html and "copyvio_top" in html
+
+
+class TestRevertsNotCounted:
+    def test_page_has_revert_filter(self, admin):
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        for tag in ("mw-rollback", "mw-undo", "mw-manual-revert"):
+            assert tag in html
+        assert "ucprop:'title|timestamp|sizediff|flags|ids|comment|tags'" in html
+        assert "all.filter(c=>!isRevert(c))" in html and "if(isRevert(r))return;" in html
+
+    def test_filter_logic_in_node(self, admin, tmp_path):
+        import re, subprocess, shutil
+        if not shutil.which("node"):
+            return
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        js = "\n".join(re.findall(r"<script[^>]*>(.*?)</script>", html, re.S))
+        m = re.search(r"const REVERT_TAGS=.*?\nfunction isRevert\(x\)\{.*?\n\}\n", js, re.S)
+        assert m
+        code = m.group(0) + """
+const contribs=[{title:'А',sizediff:5000,tags:['mw-rollback']},{title:'Б',sizediff:300,tags:['visualeditor']},
+ {title:'В',sizediff:4000,tags:['mw-undo']},{title:'Г',sizediff:700},{title:'Д',sizediff:900,tags:['mw-manual-revert']},
+ {title:'Е',sizediff:2500,comment:'Скасовано редагування 123 користувача X'},{title:'Є',sizediff:2500,comment:'Відкинуто редагування користувача Y'},
+ {title:'Ж',sizediff:800,comment:'Додано розділ про скасовано редагування'},{title:'З',sizediff:50,comment:'Reverted edits by Z'}];
+console.log(JSON.stringify(contribs.filter(c=>!isRevert(c)).map(c=>c.title)));"""
+        f = tmp_path / "t.js"
+        f.write_text(code, encoding="utf-8")
+        out = subprocess.run(["node", str(f)], capture_output=True, text=True).stdout.strip()
+        assert out == '["Б","Г","Ж"]'
+
+
+class TestPatrolLongRequests:
+    def test_mw_uses_post_for_long_queries(self, admin, tmp_path):
+        import re, subprocess, shutil
+        if not shutil.which("node"):
+            return
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        js = "\n".join(re.findall(r"<script[^>]*>(.*?)</script>", html, re.S))
+        m = re.search(r"async function mw\(api,params,tries\)\{.*?\n\}\n", js, re.S)
+        assert m
+        code = "function sleep(ms){return Promise.resolve()}\nconst calls=[];\n" + m.group(0) + """
+globalThis.fetch=async(url,opt)=>{calls.push({url,method:(opt||{}).method||'GET',body:opt&&opt.body?String(opt.body):''});
+ return {ok:true,status:200,headers:{get(){return null}},json:async()=>({query:{}})}};
+(async()=>{
+ await mw('https://x/w/api.php',{action:'query',titles:'А|Б'});
+ const long=Array.from({length:50},(_, i)=>'Дуже довга українська назва статті номер '+i).join('|');
+ await mw('https://x/w/api.php',{action:'query',prop:'flagged',titles:long});
+ console.log(JSON.stringify(calls.map(c=>[c.method,c.url,c.body.indexOf('origin')>=0,c.body.indexOf('titles=')>=0])));
+})();"""
+        f = tmp_path / "t.js"
+        f.write_text(code, encoding="utf-8")
+        out = subprocess.run(["node", str(f)], capture_output=True, text=True)
+        import json
+        res = json.loads(out.stdout.strip())
+        assert res[0][0] == "GET" and "titles=" in res[0][1]
+        assert res[1] == ["POST", "https://x/w/api.php?origin=*", False, True]
+
+    def test_patrol_reports_error_details(self, admin):
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        assert "autoErr" in html and "PATROL.autoErr" in html
+
+
+class TestUnifiedXlsxExtraSheets:
+    def test_extra_sheets_present_with_data(self):
+        import io
+        import openpyxl
+        import app as A
+        t = A.T["uk"]
+        arts = [{"user": "U1", "title": "Стаття А", "created": True, "bytes": 5000, "avg": 8.0, "counted": True,
+                 "reason": "", "pts": 4.0, "jurors": "", "comments": "", "url": "https://uk.wikipedia.org/wiki/A",
+                 "raw_noms": [], "nom_txt": "Загальна", "nk": "", "src": ""}]
+        contest = {"name": "К", "pts_div": 10000}
+        extra = {
+            "cv": {"U1||Стаття А": {"confidence": 0.8, "url": "https://x.org/a", "scope": "added", "by": "Адмін", "checked": "2026-12-14"}},
+            "ai": {"U1||Стаття А": {"level": "signs", "findings": [{"code": "utm", "severity": "strong", "count": 2}],
+                                     "links": {"dead": [{"url": "u"}]}, "ids": [], "by": "Адмін", "checked": "2026-12-14"}},
+            "tr": {("U1", "Стаття А"): {"uk": {"bytes": 5000}, "en": {"title": "A", "url": "https://en.wikipedia.org/wiki/A", "bytes": 3000},
+                                         "ru": None, "translated": True, "src_lang": "en", "confidence": "high",
+                                         "evidence": [{"kind": "tag", "detail": "contenttranslation"}],
+                                         "first": {"ts": "2026-11-02T10:00:00Z"}}},
+        }
+        wb = openpyxl.load_workbook(io.BytesIO(A.build_results_xlsx(contest, arts, [], t, extra, "uk")))
+        for n in ("Копівіо", "Ознаки ШІ", "Переклади"):
+            assert n in wb.sheetnames
+        assert wb["Копівіо"]["E2"].value == 80 and wb["Копівіо"]["F2"].value == "ймовірний плагіат"
+        assert wb["Ознаки ШІ"]["D2"].value == "є ознаки" and wb["Ознаки ШІ"]["F2"].value == 1
+        tr = wb["Переклади"]
+        assert tr["E2"].value == 5000 and tr["G2"].value == 3000 and tr["J2"].value == "Так" and tr["K2"].value == "en"
+        assert "contenttranslation" in tr["L2"].value
+
+    def test_no_extra_sheets_without_data(self):
+        import io
+        import openpyxl
+        import app as A
+        arts = [{"user": "U1", "title": "A", "created": True, "bytes": 5000, "avg": 8.0, "counted": True, "reason": "",
+                 "pts": 4.0, "jurors": "", "comments": "", "url": "https://uk.wikipedia.org/wiki/A", "raw_noms": [],
+                 "nom_txt": "", "nk": "", "src": ""}]
+        wb = openpyxl.load_workbook(io.BytesIO(A.build_results_xlsx({"name": "К"}, arts, [], A.T["uk"])))
+        assert "Копівіо" not in wb.sheetnames and "Переклади" not in wb.sheetnames
+
+
+class TestTalkTab:
+    def test_page_has_talk_tab_and_draft(self, admin):
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        for needle in ("ensureTalk", "talkPane", "draftFor", "copyTalkDraft", "preloadtitle", "section=new",
+                       "'talk',T.tab_talk"):
+            assert needle in html, needle
+        # нічого не надсилається у Вікіпедію з коду: немає запитів на запис
+        assert "action:'edit'" not in html
+
+    def test_draft_text_in_node(self, admin, tmp_path):
+        import re, subprocess, shutil
+        if not shutil.which("node"):
+            return
+        c = make_contest(admin)
+        html = admin.get(f"/?view=analysis&contest={c['id']}").data.decode("utf-8")
+        js = "\n".join(re.findall(r"<script[^>]*>(.*?)</script>", html, re.S))
+        a, b = js.index("const TT={"), js.index("async function ensureTalk")
+        code = ("const AISIGNS={'U||A':{links:{dead:[{url:'http://x.ua/a',reason:'404'}]},ids:[{kind:'ISBN',value:'1'}],findings:[]}};"
+                "const COPYVIO={'U||A':{confidence:0.8,url:'https://s.org/x'}};const CONTEST={name:'К'};\n"
+                + js[a:b] + "\nconst r=draftFor({host:'uk.wikipedia.org',user:'U',title:'A'});console.log(JSON.stringify(r));")
+        f = tmp_path / "d.js"
+        f.write_text(code, encoding="utf-8")
+        import json
+        out = json.loads(subprocess.run(["node", str(f)], capture_output=True, text=True).stdout)
+        t = out["text"]
+        assert "[[Користувач:U|U]]" in t and "http://x.ua/a (404)" in t and "ISBN 1" in t and "80%" in t
+        assert t.rstrip().endswith("~~~~")
